@@ -79,7 +79,13 @@ const bag = play([interval], [
 
 assert(bag.trace[0]?.phase === "ready" && bag.trace[0].bell === "prep" && bag.trace[0].say == null, "start is three prep beeps");
 assert(bag.trace[1]?.phase === "work" && bag.trace[1].say === "Боковые" && bag.trace[1].bell === "go", "long beep starts the round");
-assert(bag.trace[2]?.phase === "rest" && bag.trace[2].say === "Отдых" && bag.trace[2].bell === "end", "round end starts rest");
+assert(
+  bag.trace[2]?.phase === "rest" &&
+    bag.trace[2].say === "Отдых. После отдыха: Вольный" &&
+    bag.trace[2].bell === "end",
+  "round end starts rest and names the next round",
+);
+assert(bag.trace[6]?.say === "Отдых", "last rest has no next exercise");
 assert(bag.trace[3]?.phase === "ready" && bag.trace[3].step === 1, "next round preps again");
 assert(bag.trace[4]?.phase === "work" && bag.trace[4].say === "Вольный", "prep ends on the next cue");
 assert(bag.trace[5]?.say === "Дальняя рука" && bag.trace[5].bell == null, "midpoint is speech without a bell");

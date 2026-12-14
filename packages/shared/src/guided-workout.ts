@@ -45,7 +45,8 @@ export type GuidedWorkout = {
 };
 
 /** Three short prep beeps. The long beep, and the round clock, start after this. */
-export const GUIDED_PREP_MS = 900;
+/** Ready phase until the long start beep. Matches race-start-beeps.mp3 (go at 3.0s). */
+export const GUIDED_PREP_MS = 3000;
 
 export type PlayerPhase = "ready" | "work" | "rest" | "paused" | "done";
 
@@ -167,6 +168,12 @@ export function guidedUpcomingCue(workout: Script, state: PlayerState): string |
   return guidedCurrentCue(next, 0);
 }
 
+export function guidedRestAnnouncement(workout: Script, restState: PlayerState): string {
+  const next = guidedUpcomingCue(workout, restState);
+  if (!next) return "Отдых";
+  return `Отдых. После отдыха: ${next}`;
+}
+
 export function guidedRemainingSec(state: PlayerState, now: number): number | null {
   if (state.phase === "paused") {
     if (state.pausedRemainingMs == null) return null;
@@ -260,17 +267,18 @@ function afterWork(workout: Script, state: PlayerState, now: number): PlayerResu
   const block = workout.blocks[state.blockIndex];
   if (!block) return enterStep(workout, state.blockIndex + 1, 0, now);
   if (block.rest_sec > 0) {
+    const restState: PlayerState = {
+      ...state,
+      phase: "rest",
+      endsAt: now + block.rest_sec * 1000,
+      pausedRemainingMs: null,
+      midpointFired: false,
+      warningFired: false,
+      resumePhase: null,
+    };
     return {
-      state: {
-        ...state,
-        phase: "rest",
-        endsAt: now + block.rest_sec * 1000,
-        pausedRemainingMs: null,
-        midpointFired: false,
-        warningFired: false,
-        resumePhase: null,
-      },
-      effect: { bell: "end", say: "Отдых" },
+      state: restState,
+      effect: { bell: "end", say: guidedRestAnnouncement(workout, restState) },
     };
   }
   return advanceAfterRest(workout, state, now);

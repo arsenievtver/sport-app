@@ -33,6 +33,52 @@ interface GuidedWorkoutPlayerProps {
 }
 
 let sharedAudio: AudioContext | null = null;
+let mixReleaseTimer = 0;
+
+/** Safari-only: how our cues share the phone with Yandex Music / Spotify. */
+type GuidedAudioSessionType =
+  | "auto"
+  | "playback"
+  | "transient"
+  | "transient-solo"
+  | "ambient"
+  | "play-and-record";
+
+function guidedAudioSession(): { type: GuidedAudioSessionType } | null {
+  if (typeof navigator === "undefined") return null;
+  const nav = navigator as Navigator & { audioSession?: { type: GuidedAudioSessionType } };
+  return nav.audioSession ?? null;
+}
+
+/** Short cue on top of music (duck). Does not start Yandex again — only asks iOS to mix. */
+function claimGuidedMix(): void {
+  const session = guidedAudioSession();
+  if (!session) return;
+  try {
+    session.type = "transient";
+  } catch {
+    /* ignore unsupported */
+  }
+}
+
+/** Let other apps take the session back after a cue. */
+function releaseGuidedMix(afterMs = 0): void {
+  window.clearTimeout(mixReleaseTimer);
+  const run = () => {
+    const session = guidedAudioSession();
+    if (!session) return;
+    try {
+      session.type = "auto";
+    } catch {
+      /* ignore */
+    }
+  };
+  if (afterMs <= 0) {
+    run();
+    return;
+  }
+  mixReleaseTimer = window.setTimeout(run, afterMs);
+}
 
 function audioCtor(): typeof AudioContext | null {
   if (typeof window === "undefined") return null;
@@ -40,12 +86,58 @@ function audioCtor(): typeof AudioContext | null {
   return window.AudioContext ?? legacy.webkitAudioContext ?? null;
 }
 
+const RACE_START_SRC = "/sounds/race-start-beeps.mp3";
+/** File: three beeps at 0/1/2s, long start from 3.0s — same as GUIDED_PREP_MS. */
+const RACE_START_DURATION_MS = 4050;
+const RACE_START_CUE_AFTER_GO_MS = 1100;
+
+let raceStartEl: HTMLAudioElement | null = null;
+
+function raceStartAudio(): HTMLAudioElement | null {
+  if (typeof window === "undefined") return null;
+  if (!raceStartEl) {
+    const el = new Audio(RACE_START_SRC);
+    el.preload = "auto";
+    el.playsInline = true;
+    raceStartEl = el;
+  }
+  return raceStartEl;
+}
+
+function stopRaceStart(): void {
+  const el = raceStartEl;
+  if (!el) return;
+  el.pause();
+  try {
+    el.currentTime = 0;
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Unlock Web Audio + the race-start file inside the Начать tap. */
 function primeGuidedAudio(): void {
   const Ctor = audioCtor();
-  if (!Ctor) return;
-  if (!sharedAudio) sharedAudio = new Ctor();
-  void sharedAudio.resume();
+  if (Ctor) {
+    if (!sharedAudio) sharedAudio = new Ctor();
+    claimGuidedMix();
+    void sharedAudio.resume();
+  }
   window.speechSynthesis?.getVoices();
+  const race = raceStartAudio();
+  if (!race) return;
+  const volume = race.volume || 1;
+  race.volume = 0.001;
+  void race
+    .play()
+    .then(() => {
+      race.pause();
+      race.currentTime = 0;
+      race.volume = volume;
+    })
+    .catch(() => {
+      race.volume = volume;
+    });
 }
 
 let speakTimer = 0;
@@ -58,7 +150,9 @@ function blast(
   peak: number,
   voice: "beep" | "horn",
 ): void {
-  primeGuidedAudio();
+  const Ctor = audioCtor();
+  if (Ctor && !sharedAudio) sharedAudio = new Ctor();
+  void sharedAudio?.resume();
   const ctx = sharedAudio;
   if (!ctx) return;
   const start = ctx.currentTime + at;
@@ -86,14 +180,31 @@ function blast(
   }
 }
 
-function playPrep(): void {
+function playPrepSynth(): void {
   blast(1960, 0, 0.055, 0.72, "beep");
   blast(1960, 0.22, 0.055, 0.72, "beep");
   blast(1960, 0.44, 0.055, 0.78, "beep");
 }
 
-function playGo(at = 0): void {
+function playGoSynth(at = 0): void {
   blast(620, at, 0.5, 0.9, "horn");
+}
+
+/** True when the race-start sample is playing (covers prep + go). */
+function playRaceStart(): boolean {
+  const el = raceStartAudio();
+  if (!el) return false;
+  try {
+    el.pause();
+    el.currentTime = 0;
+    const play = el.play();
+    if (play && typeof play.then === "function") {
+      void play.catch(() => undefined);
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function playEnd(): void {
@@ -114,30 +225,59 @@ function speak(text: string, delayMs: number): void {
   if (!text || typeof window === "undefined" || !window.speechSynthesis) return;
   window.clearTimeout(speakTimer);
   speakTimer = window.setTimeout(() => {
+    claimGuidedMix();
     const utter = new SpeechSynthesisUtterance(text);
     utter.lang = "ru-RU";
     utter.rate = 1.02;
+    const done = () => releaseGuidedMix(120);
+    utter.onend = done;
+    utter.onerror = done;
     window.speechSynthesis.cancel();
     window.speechSynthesis.speak(utter);
   }, delayMs);
 }
 
 function playEffect(effect: PlayerEffect): void {
-  if (effect.bell === "prep") playPrep();
-  if (effect.bell === "go") playGo();
+  claimGuidedMix();
+  let usedRace = false;
+  if (effect.bell === "prep") {
+    usedRace = playRaceStart();
+    if (!usedRace) playPrepSynth();
+  }
+  if (effect.bell === "go") {
+    // Long beep is already in the race sample started on prep — do not double-horn.
+  }
   if (effect.bell === "start") {
-    playPrep();
-    playGo(0.84);
+    usedRace = playRaceStart();
+    if (!usedRace) {
+      playPrepSynth();
+      playGoSynth(0.84);
+    }
   }
   if (effect.bell === "end") playEnd();
   if (effect.bell === "warn") playWarn();
   if (effect.bell === "finish") playFinish();
-  if (!effect.say) return;
+  if (!effect.say) {
+    const hold =
+      effect.bell === "prep" || effect.bell === "start"
+        ? usedRace
+          ? RACE_START_DURATION_MS
+          : effect.bell === "start"
+            ? 1400
+            : 600
+        : effect.bell === "finish"
+          ? 700
+          : 550;
+    releaseGuidedMix(hold);
+    return;
+  }
   const delay =
     effect.bell === "go"
-      ? 160
+      ? RACE_START_CUE_AFTER_GO_MS
       : effect.bell === "start"
-        ? 980
+        ? usedRace
+          ? 3000 + RACE_START_CUE_AFTER_GO_MS
+          : 980
         : effect.bell === "end"
           ? 280
           : effect.bell === "warn"
@@ -170,6 +310,8 @@ export function GuidedWorkoutPlayer({ workout, plan = null, onClose }: GuidedWor
   useEffect(() => {
     return () => {
       window.clearTimeout(speakTimer);
+      window.clearTimeout(mixReleaseTimer);
+      stopRaceStart();
       window.speechSynthesis?.cancel();
     };
   }, []);
@@ -261,8 +403,9 @@ export function GuidedWorkoutPlayer({ workout, plan = null, onClose }: GuidedWor
           <p className="guided-player__plan text-secondary">{planLoadLine(plan)}</p>
         ) : null}
         <p className="guided-plan__lead text-secondary">
-          Три коротких сигнала — приготовься, гудок — начало. За десять секунд до конца отдыха
-          ещё один сигнал. Экран лучше не гасить: таймер идёт, пока тренировка открыта.
+          Стартовый сигнал как перед забегом: три коротких — приготовься, протяжный — начало
+          раунда. За десять секунд до конца отдыха ещё один сигнал. Экран лучше не гасить: таймер
+          идёт, пока тренировка открыта.
         </p>
         <ol className="guided-plan__list">
           {workout.blocks.map((block, index) => (
@@ -370,7 +513,7 @@ export function GuidedWorkoutPlayer({ workout, plan = null, onClose }: GuidedWor
         </p>
       ) : null}
       {player.phase === "rest" && upcoming ? (
-        <p className="guided-player__next text-secondary">Дальше: {upcoming}</p>
+        <p className="guided-player__next text-secondary">После отдыха: {upcoming}</p>
       ) : null}
       {(player.phase === "work" || player.phase === "paused") && block.detail ? (
         <p className="guided-player__detail text-secondary">{block.detail}</p>
