@@ -59,6 +59,12 @@
   color: var(--color-text-muted);
 }
 
+.guided-player__plan {
+  margin: 0;
+  text-align: center;
+  font-size: var(--text-sm);
+}
+
 .guided-player__kicker,
 .guided-player__title,
 .guided-player__cue,
@@ -87,6 +93,11 @@
 .guided-player__cue {
   font-size: var(--text-lg);
   line-height: 1.35;
+}
+
+.guided-player__cue--lead {
+  font-size: var(--text-xl);
+  line-height: 1.4;
 }
 
 .guided-player__actions {

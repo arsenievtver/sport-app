@@ -3,6 +3,7 @@
  */
 import {
   describeGuidedBlock,
+  GUIDED_PREP_MS,
   guidedRemainingSec,
   guidedUpcomingCue,
   reduceGuidedPlayer,
@@ -61,30 +62,49 @@ function play(blocks: GuidedBlock[], events: Array<{ type: "expire" | "complete"
   return { result, trace };
 }
 
+const PREP = GUIDED_PREP_MS;
+const WORK = 10_000;
+const REST = 5_000;
+const round2Work = NOW + PREP + WORK + REST + PREP;
+
 const bag = play([interval], [
-  { type: "expire", at: NOW + 10_000 },
-  { type: "expire", at: NOW + 15_000 },
-  { type: "midpoint", at: NOW + 20_000 },
-  { type: "expire", at: NOW + 25_000 },
-  { type: "expire", at: NOW + 30_000 },
+  { type: "expire", at: NOW + PREP },
+  { type: "expire", at: NOW + PREP + WORK },
+  { type: "expire", at: NOW + PREP + WORK + REST },
+  { type: "expire", at: round2Work },
+  { type: "midpoint", at: round2Work + 5_000 },
+  { type: "expire", at: round2Work + WORK },
+  { type: "expire", at: round2Work + WORK + REST },
 ]);
 
-assert(bag.trace[0]?.say === "Боковые" && bag.trace[0].phase === "work", "start speaks the first round");
-assert(bag.trace[1]?.phase === "rest" && bag.trace[1].say === "Отдых", "round end starts rest");
-assert(bag.trace[2]?.phase === "work" && bag.trace[2].say === "Вольный" && bag.trace[2].step === 1, "rest end starts the next round");
-assert(bag.trace[3]?.say === "Дальняя рука" && bag.trace[3].bell === false, "midpoint is speech without a bell");
-assert(bag.trace[4]?.phase === "rest", "second round ends in rest");
-assert(bag.trace[5]?.phase === "done" && bag.trace[5].say === "Конец", "last rest ends the session");
+assert(bag.trace[0]?.phase === "ready" && bag.trace[0].bell === "prep" && bag.trace[0].say == null, "start is three prep beeps");
+assert(bag.trace[1]?.phase === "work" && bag.trace[1].say === "Боковые" && bag.trace[1].bell === "go", "long beep starts the round");
+assert(bag.trace[2]?.phase === "rest" && bag.trace[2].say === "Отдых" && bag.trace[2].bell === "end", "round end starts rest");
+assert(bag.trace[3]?.phase === "ready" && bag.trace[3].step === 1, "next round preps again");
+assert(bag.trace[4]?.phase === "work" && bag.trace[4].say === "Вольный", "prep ends on the next cue");
+assert(bag.trace[5]?.say === "Дальняя рука" && bag.trace[5].bell == null, "midpoint is speech without a bell");
+assert(bag.trace[6]?.phase === "rest", "second round ends in rest");
+assert(bag.trace[7]?.phase === "done" && bag.trace[7].say === "Конец" && bag.trace[7].bell === "finish", "last rest ends the session");
 
-const early = reduceGuidedPlayer({ blocks: [interval] }, startGuidedPlayer({ blocks: [interval] }, NOW).state, { type: "expire" }, NOW + 9_999);
-assert(early.state.phase === "work" && early.effect.say == null, "expire before the bell does nothing");
+const startedEarly = startGuidedPlayer({ blocks: [interval] }, NOW).state;
+const early = reduceGuidedPlayer({ blocks: [interval] }, startedEarly, { type: "expire" }, NOW + PREP - 1);
+assert(early.state.phase === "ready" && early.effect.say == null, "expire before the long beep does nothing");
 
 const skipped = play(
   [{ ...interval, rest_sec: 0, rounds: [{ cue: "Раз" }, { cue: "Два" }] }],
-  [{ type: "complete", at: NOW + 1_000 }],
+  [
+    { type: "expire", at: NOW + PREP },
+    { type: "complete", at: NOW + PREP + 1_000 },
+  ],
 );
-assert(skipped.result.state.phase === "work" && skipped.result.state.stepIndex === 1, "zero rest jumps to the next round");
-assert(skipped.result.effect.say === "Два", "next cue is spoken immediately");
+assert(skipped.result.state.phase === "ready" && skipped.result.state.stepIndex === 1, "zero rest goes to the next prep");
+const spoken = reduceGuidedPlayer(
+  { blocks: [{ ...interval, rest_sec: 0, rounds: [{ cue: "Раз" }, { cue: "Два" }] }] },
+  skipped.result.state,
+  { type: "expire" },
+  NOW + PREP + 1_000 + PREP,
+);
+assert(spoken.state.phase === "work" && spoken.effect.say === "Два", "next cue is spoken on the long beep");
 
 const strength = play([sets, open], [
   { type: "complete", at: NOW + 1_000 },
@@ -101,17 +121,18 @@ assert(strength.trace[4]?.phase === "work" && strength.trace[4].say === "Гру�
 assert(strength.trace[5]?.phase === "done", "open block ends on ready");
 
 const started = startGuidedPlayer({ blocks: [interval] }, NOW);
-const paused = reduceGuidedPlayer({ blocks: [interval] }, started.state, { type: "pause" }, NOW + 3_000);
+const working = reduceGuidedPlayer({ blocks: [interval] }, started.state, { type: "expire" }, NOW + PREP);
+const paused = reduceGuidedPlayer({ blocks: [interval] }, working.state, { type: "pause" }, NOW + PREP + 3_000);
 assert(paused.state.phase === "paused" && paused.state.pausedRemainingMs === 7_000, "pause keeps the remaining time");
-const resumed = reduceGuidedPlayer({ blocks: [interval] }, paused.state, { type: "resume" }, NOW + 8_000);
-assert(resumed.state.phase === "work" && resumed.state.endsAt === NOW + 15_000, "resume continues the same round");
-assert(guidedRemainingSec(paused.state, NOW + 8_000) === 7, "paused clock stays put");
+const resumed = reduceGuidedPlayer({ blocks: [interval] }, paused.state, { type: "resume" }, NOW + PREP + 8_000);
+assert(resumed.state.phase === "work" && resumed.state.endsAt === NOW + PREP + 15_000, "resume continues the same round");
+assert(guidedRemainingSec(paused.state, NOW + PREP + 8_000) === 7, "paused clock stays put");
 
 const restState: PlayerState = reduceGuidedPlayer(
   { blocks: [interval] },
-  started.state,
+  working.state,
   { type: "expire" },
-  NOW + 10_000,
+  NOW + PREP + 10_000,
 ).state;
 assert(guidedUpcomingCue({ blocks: [interval] }, restState) === "Вольный", "rest screen names the next cue");
 

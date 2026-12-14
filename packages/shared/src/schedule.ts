@@ -1,3 +1,5 @@
+import { formatCaloriesKcal } from "./activity-load";
+
 export type ScheduleMode = "week" | "template";
 
 export interface CoachScheduleSettings {
@@ -91,6 +93,28 @@ export interface AthleteUpcomingSession {
   duration_min: number;
   activity_type_id?: string | null;
   activity_name?: string | null;
+  /** Catalog MET of the scheduled activity. */
+  met_value?: number | null;
+  /** Compendium kcal at average effort, same formula as a logged session. */
+  calories_kcal?: number | null;
+  guided_workout_id?: string | null;
+}
+
+export function formatPlannedSessionLoad(session: {
+  duration_min: number;
+  met_value?: number | null;
+  calories_kcal?: number | null;
+}): string | null {
+  if (session.met_value == null && session.calories_kcal == null) return null;
+  const parts = [`${session.duration_min} мин`];
+  if (session.met_value != null) {
+    const rounded = Math.round(session.met_value * 10) / 10;
+    parts.push(`MET ${String(rounded).replace(".", ",")}`);
+  }
+  if (session.calories_kcal != null) {
+    parts.push(`~${formatCaloriesKcal(session.calories_kcal)} ккал`);
+  }
+  return parts.join(" · ");
 }
 
 export function formatAthleteUpcomingSessionDay(

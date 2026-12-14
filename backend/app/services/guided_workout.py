@@ -16,6 +16,7 @@ from app.schemas.guided_workout import (
     GuidedWorkoutValidationError,
     normalize_guided_workout,
 )
+from app.services.schedule import ScheduleService
 
 
 def _parse_uuid(value: str) -> uuid.UUID | None:
@@ -23,6 +24,21 @@ def _parse_uuid(value: str) -> uuid.UUID | None:
         return uuid.UUID(value)
     except ValueError:
         return None
+
+
+def pick_scheduled_activity(query: str, options: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Match a schedule activity by id, exact name, then a unique substring."""
+    cleaned = query.strip()
+    if not cleaned:
+        return []
+    folded = cleaned.casefold()
+    by_id = [item for item in options if item[0].casefold() == folded]
+    if by_id:
+        return by_id
+    exact = [item for item in options if item[1].casefold() == folded]
+    if exact:
+        return exact
+    return [item for item in options if folded in item[1].casefold()]
 
 
 def _like_contains(value: str) -> str:
@@ -130,6 +146,45 @@ class GuidedWorkoutService:
         await self.db.delete(row)
         await self.db.flush()
 
+    async def attach_to_schedule_activity(self, row: AthleteGuidedWorkout, activity: str) -> str:
+        profile = await self.db.get(AthleteProfile, row.athlete_id)
+        if profile is None:
+            raise GuidedWorkoutValidationError("Атлет не найден")
+        sessions = await ScheduleService(self.db).list_upcoming_for_athlete(profile, days=56)
+        options: list[tuple[str, str]] = []
+        seen: set[uuid.UUID] = set()
+        for session in sessions:
+            if session.activity_type_id is None or not session.activity_name:
+                continue
+            if session.activity_type_id in seen:
+                continue
+            seen.add(session.activity_type_id)
+            options.append((str(session.activity_type_id), session.activity_name))
+        picked = pick_scheduled_activity(activity, options)
+        names = ", ".join(name for _, name in options) or "пусто"
+        if not picked:
+            raise GuidedWorkoutValidationError(
+                f"В расписании нет «{activity.strip()}». Сейчас там: {names}"
+            )
+        if len(picked) != 1:
+            listed = ", ".join(f"{name} ({item_id})" for item_id, name in picked)
+            raise GuidedWorkoutValidationError(f"Несколько тренировок подходят: {listed}")
+        activity_id = uuid.UUID(picked[0][0])
+        others = (
+            await self.db.execute(
+                select(AthleteGuidedWorkout).where(
+                    AthleteGuidedWorkout.athlete_id == row.athlete_id,
+                    AthleteGuidedWorkout.activity_type_id == activity_id,
+                    AthleteGuidedWorkout.id != row.id,
+                )
+            )
+        ).scalars()
+        for other in others:
+            other.activity_type_id = None
+        row.activity_type_id = activity_id
+        await self.db.flush()
+        return picked[0][1]
+
 
 def _phone_or_none(value: str) -> str | None:
     digits = re.sub(r"\D", "", value)
@@ -148,6 +203,7 @@ def _to_response(row: AthleteGuidedWorkout) -> GuidedWorkoutResponse:
         source_text=row.source_text,
         blocks=[GuidedBlock.model_validate(block) for block in row.blocks],
         created_at=row.created_at,
+        activity_type_id=row.activity_type_id,
     )
 
 

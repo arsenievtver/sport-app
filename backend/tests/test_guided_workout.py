@@ -1,6 +1,7 @@
 import pytest
 
 from app.schemas.guided_workout import GuidedWorkoutValidationError, parse_guided_blocks
+from app.services.guided_workout import pick_scheduled_activity
 
 BOXING = [
     {
@@ -39,17 +40,34 @@ BOXING = [
         "kind": "interval",
         "title": "Работа на мешке",
         "cue": "Мешок",
-        "detail": "7 раундов по 2 минуты",
         "work_sec": 120,
         "rest_sec": 60,
         "rounds": [
-            {"cue": "Боковые после уклона"},
-            {"cue": "Апперкот в живот, боковой в голову"},
-            {"cue": "Двойка и левый боковой"},
-            {"cue": "Отскок, прямой, апперкот в корпус"},
-            {"cue": "Уклон, апперкот, боковой"},
-            {"cue": "Вольный, передняя рука", "midpoint_cue": "Дальняя рука"},
-            {"cue": "Вольный, две руки"},
+            {"cue": "Одиночные боковые удары левой и правой рукой после уклона"},
+            {
+                "cue": (
+                    "Повторные удары: апперкот в живот и боковой в голову "
+                    "после нырков правой и левой рукой"
+                ),
+            },
+            {"cue": "Двойка: левый прямой, правый прямой, и правый прямой, левый боковой"},
+            {
+                "cue": (
+                    "Левый прямой, правый прямой, отскок назад, "
+                    "правый прямой, левый апперкот в корпус"
+                ),
+            },
+            {
+                "cue": (
+                    "Левый прямой, правый прямой, уклон влево, "
+                    "левый апперкот в живот, правый боковой в голову"
+                ),
+            },
+            {
+                "cue": "Вольный раунд, первую половину передней рукой",
+                "midpoint_cue": "Вторую половину дальней рукой",
+            },
+            {"cue": "Вольный раунд на две руки"},
         ],
     },
     {
@@ -134,7 +152,8 @@ def test_coach_texts_become_playable_blocks() -> None:
     assert bag["work_sec"] == 120
     assert bag["rest_sec"] == 60
     assert len(bag["rounds"]) == 7
-    assert bag["rounds"][5]["midpoint_cue"] == "Дальняя рука"
+    assert bag["rounds"][5]["midpoint_cue"] == "Вторую половину дальней рукой"
+    assert "уклон влево" in bag["rounds"][4]["cue"]
     assert "midpoint_cue" not in bag["rounds"][0]
     pullups = parse_guided_blocks(STRENGTH)[0]
     assert pullups["sets"] == [{"reps": 10}, {"reps": 10}, {"reps": 10}]
@@ -154,6 +173,17 @@ def test_zero_load_is_bodyweight() -> None:
         ]
     )
     assert stored[0]["sets"] == [{"reps": 10}]
+
+
+def test_pick_scheduled_activity_prefers_exact_name() -> None:
+    options = [
+        ("11111111-1111-1111-1111-111111111111", "Бокс"),
+        ("22222222-2222-2222-2222-222222222222", "Бокс спарринг"),
+    ]
+    assert pick_scheduled_activity("бокс", options) == [options[0]]
+    assert pick_scheduled_activity("бокс с", options) == [options[1]]
+    assert pick_scheduled_activity("нет", options) == []
+    assert pick_scheduled_activity(options[1][0], options) == [options[1]]
 
 
 def test_interval_needs_rounds() -> None:

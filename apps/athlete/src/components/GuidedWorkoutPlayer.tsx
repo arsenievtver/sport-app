@@ -3,6 +3,7 @@ import {
   describeGuidedBlock,
   formatGuidedClock,
   formatGuidedLoadKg,
+  formatPlannedSessionLoad,
   guidedCurrentCue,
   guidedRemainingSec,
   guidedStepLabel,
@@ -18,8 +19,16 @@ import {
 } from "@sport-app/shared";
 import "./guided-player.css";
 
+export interface GuidedPlanSummary {
+  activityName: string;
+  durationMin: number;
+  metValue: number | null;
+  caloriesKcal: number | null;
+}
+
 interface GuidedWorkoutPlayerProps {
   workout: GuidedWorkout;
+  plan?: GuidedPlanSummary | null;
   onClose: () => void;
 }
 
@@ -39,39 +48,90 @@ function primeGuidedAudio(): void {
   window.speechSynthesis?.getVoices();
 }
 
-function playBell(): void {
+let speakTimer = 0;
+
+function tone(freq: number, at: number, duration: number, peak: number): void {
   primeGuidedAudio();
   const ctx = sharedAudio;
   if (!ctx) return;
-  const startAt = ctx.currentTime;
-  [880, 660].forEach((freq, index) => {
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    const start = startAt + index * 0.18;
-    osc.type = "sine";
-    osc.frequency.value = freq;
-    gain.gain.setValueAtTime(0.0001, start);
-    gain.gain.exponentialRampToValueAtTime(0.18, start + 0.02);
-    gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.28);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(start);
-    osc.stop(start + 0.3);
-  });
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  const start = ctx.currentTime + at;
+  osc.type = "sine";
+  osc.frequency.value = freq;
+  gain.gain.setValueAtTime(0.0001, start);
+  gain.gain.exponentialRampToValueAtTime(Math.max(peak, 0.0002), start + 0.012);
+  gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+  osc.start(start);
+  osc.stop(start + duration + 0.02);
 }
 
-function speak(text: string): void {
+function playPrep(): void {
+  tone(988, 0, 0.09, 0.2);
+  tone(988, 0.28, 0.09, 0.2);
+  tone(988, 0.56, 0.09, 0.22);
+}
+
+function playGo(at = 0): void {
+  tone(740, at, 0.55, 0.34);
+}
+
+function playEnd(): void {
+  tone(880, 0, 0.2, 0.34);
+  tone(880, 0.16, 0.2, 0.34);
+  tone(1175, 0.32, 0.5, 0.4);
+}
+
+function playFinish(): void {
+  tone(523, 0, 0.18, 0.32);
+  tone(659, 0.14, 0.18, 0.34);
+  tone(784, 0.28, 0.18, 0.36);
+  tone(1046, 0.42, 0.72, 0.42);
+}
+
+function speak(text: string, delayMs: number): void {
   if (!text || typeof window === "undefined" || !window.speechSynthesis) return;
-  const utter = new SpeechSynthesisUtterance(text);
-  utter.lang = "ru-RU";
-  utter.rate = 1.02;
-  window.speechSynthesis.cancel();
-  window.setTimeout(() => window.speechSynthesis.speak(utter), 60);
+  window.clearTimeout(speakTimer);
+  speakTimer = window.setTimeout(() => {
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.lang = "ru-RU";
+    utter.rate = 1.02;
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(utter);
+  }, delayMs);
 }
 
 function playEffect(effect: PlayerEffect): void {
-  if (effect.bell) playBell();
-  if (effect.say) speak(effect.say);
+  if (effect.bell === "prep") playPrep();
+  if (effect.bell === "go") playGo();
+  if (effect.bell === "start") {
+    playPrep();
+    playGo(0.84);
+  }
+  if (effect.bell === "end") playEnd();
+  if (effect.bell === "finish") playFinish();
+  if (!effect.say) return;
+  const delay =
+    effect.bell === "go"
+      ? 180
+      : effect.bell === "start"
+        ? 1050
+        : effect.bell === "end"
+          ? 620
+          : effect.bell === "finish"
+            ? 980
+            : 40;
+  speak(effect.say, delay);
+}
+
+function planLoadLine(plan: GuidedPlanSummary): string | null {
+  return formatPlannedSessionLoad({
+    duration_min: plan.durationMin,
+    met_value: plan.metValue,
+    calories_kcal: plan.caloriesKcal,
+  });
 }
 
 function currentSet(block: GuidedBlock, stepIndex: number): GuidedSet | null {
@@ -79,7 +139,7 @@ function currentSet(block: GuidedBlock, stepIndex: number): GuidedSet | null {
   return block.sets[stepIndex] ?? null;
 }
 
-export function GuidedWorkoutPlayer({ workout, onClose }: GuidedWorkoutPlayerProps) {
+export function GuidedWorkoutPlayer({ workout, plan = null, onClose }: GuidedWorkoutPlayerProps) {
   const [started, setStarted] = useState(false);
   const [player, setPlayer] = useState<PlayerState | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -87,6 +147,7 @@ export function GuidedWorkoutPlayer({ workout, onClose }: GuidedWorkoutPlayerPro
 
   useEffect(() => {
     return () => {
+      window.clearTimeout(speakTimer);
       window.speechSynthesis?.cancel();
     };
   }, []);
@@ -161,9 +222,12 @@ export function GuidedWorkoutPlayer({ workout, onClose }: GuidedWorkoutPlayerPro
   if (!started || !player) {
     return (
       <div className="guided-plan">
+        {plan && planLoadLine(plan) ? (
+          <p className="guided-player__plan text-secondary">{planLoadLine(plan)}</p>
+        ) : null}
         <p className="guided-plan__lead text-secondary">
-          Колокол и короткая фраза звучат поверх музыки. Экран лучше не гасить: таймер идёт, пока
-          тренировка открыта.
+          Три коротких гудка — приготовься, длинный — начало. Конец раунда звучит громче. Экран
+          лучше не гасить: таймер идёт, пока тренировка открыта.
         </p>
         <ol className="guided-plan__list">
           {workout.blocks.map((block, index) => (
@@ -190,11 +254,16 @@ export function GuidedWorkoutPlayer({ workout, onClose }: GuidedWorkoutPlayerPro
     return (
       <div className="guided-plan">
         <h2 className="guided-player__title">Готово</h2>
+        {plan && planLoadLine(plan) ? (
+          <p className="guided-player__plan text-secondary">{planLoadLine(plan)}</p>
+        ) : null}
         <p className="guided-plan__lead text-secondary">
-          Тренировка закрыта. В зачёт недели этот прогон не записывается.
+          {plan
+            ? `Калории и MET считаются по виду «${plan.activityName}», как в плане. В неделю они попадут, когда тренер отметит занятие.`
+            : "Тренировка закрыта. В зачёт недели этот прогон не записывается."}
         </p>
         <button type="button" className="btn btn-solid btn-solid--primary btn--block" onClick={onClose}>
-          К списку
+          {plan ? "На главную" : "К списку"}
         </button>
       </div>
     );
@@ -211,12 +280,16 @@ export function GuidedWorkoutPlayer({ workout, onClose }: GuidedWorkoutPlayerPro
     remaining == null &&
     (player.phase === "work" || player.resumePhase === "work");
   const cue = guidedCurrentCue(block, player.stepIndex);
+  const preparing =
+    player.phase === "ready" || (player.phase === "paused" && player.resumePhase === "ready");
   const phaseLabel =
     player.phase === "paused"
       ? "Пауза"
-      : player.phase === "rest"
-        ? "Отдых"
-        : guidedStepLabel(block, player.stepIndex);
+      : player.phase === "ready"
+        ? "Приготовьтесь"
+        : player.phase === "rest"
+          ? "Отдых"
+          : guidedStepLabel(block, player.stepIndex);
 
   const primary =
     player.phase === "paused"
@@ -242,7 +315,9 @@ export function GuidedWorkoutPlayer({ workout, onClose }: GuidedWorkoutPlayerPro
         {workout.blocks.length > 1 ? ` · блок ${player.blockIndex + 1} из ${workout.blocks.length}` : ""}
       </p>
       <h2 className="guided-player__title">{block.title}</h2>
-      {showSet && set ? (
+      {preparing ? (
+        <p className="guided-player__cue guided-player__cue--lead">{cue}</p>
+      ) : showSet && set ? (
         <>
           <p className="guided-player__hero">{set.reps}</p>
           <p className="guided-player__cue">
@@ -254,7 +329,7 @@ export function GuidedWorkoutPlayer({ workout, onClose }: GuidedWorkoutPlayerPro
       ) : (
         <p className="guided-player__cue">{cue}</p>
       )}
-      {!showSet && remaining != null && player.phase !== "rest" && cue !== block.title ? (
+      {!preparing && !showSet && remaining != null && player.phase !== "rest" && cue !== block.title ? (
         <p className="guided-player__cue" aria-live="polite">
           {cue}
         </p>
@@ -271,7 +346,7 @@ export function GuidedWorkoutPlayer({ workout, onClose }: GuidedWorkoutPlayerPro
             {primary.label}
           </button>
         ) : null}
-        {player.phase === "work" || player.phase === "rest" ? (
+        {player.phase === "work" || player.phase === "rest" || player.phase === "ready" ? (
           <button
             type="button"
             className="btn btn-outline btn-outline--primary btn--block"

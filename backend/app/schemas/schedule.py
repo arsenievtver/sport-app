@@ -100,6 +100,9 @@ class AthleteUpcomingSessionResponse(BaseModel):
     duration_min: int
     activity_type_id: UUID | None = None
     activity_name: str | None = None
+    met_value: float | None = None
+    calories_kcal: float | None = None
+    guided_workout_id: UUID | None = None
 
 
 class ScheduleSlotCompletionResponse(BaseModel):

@@ -1,10 +1,12 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { fetchAthleteGuidedWorkouts } from "@sport-app/api-client";
 import {
   captureInviteCodeFromUrl,
   isAthleteOnboardingComplete,
   readPendingInviteCode,
   ROLE_LABELS,
   SESSION_HISTORY_DAYS,
+  type AthleteUpcomingSession,
   type GuidedWorkout,
 } from "@sport-app/shared";
 import {
@@ -42,7 +44,7 @@ import { AthleteLastSessionPanel } from "./components/AthleteLastSessionPanel";
 import { AthleteAddWorkoutModal } from "./components/AthleteAddWorkoutModal";
 import { AthleteHallOfFamePanel } from "./components/AthleteHallOfFamePanel";
 import { AthleteStreakPanel } from "./components/AthleteStreakPanel";
-import { GuidedWorkoutPlayer } from "./components/GuidedWorkoutPlayer";
+import { GuidedWorkoutPlayer, type GuidedPlanSummary } from "./components/GuidedWorkoutPlayer";
 import "./components/whoop.css";
 
 type AthleteTab = "home" | "data" | "settings";
@@ -61,6 +63,29 @@ const TAB_TITLES: Record<AthleteTab, string | ((name: string) => string)> = {
   settings: "Настройки",
 };
 
+async function openPlannedWorkout(
+  session: AthleteUpcomingSession,
+  setWorkout: (workout: GuidedWorkout | null) => void,
+  setPlan: (plan: GuidedPlanSummary | null) => void,
+): Promise<void> {
+  if (!session.guided_workout_id) return;
+  let workouts: GuidedWorkout[];
+  try {
+    workouts = await fetchAthleteGuidedWorkouts();
+  } catch {
+    return;
+  }
+  const workout = workouts.find((item) => item.id === session.guided_workout_id);
+  if (!workout) return;
+  setPlan({
+    activityName: session.activity_name ?? workout.title,
+    durationMin: session.duration_min,
+    metValue: session.met_value ?? null,
+    caloriesKcal: session.calories_kcal ?? null,
+  });
+  setWorkout(workout);
+}
+
 export default function App() {
   const { user, setUser, checking, logout } = useAuthSession("athlete");
   const [showThemes, setShowThemes] = useState(isThemePreviewMode());
@@ -70,6 +95,7 @@ export default function App() {
   });
   const [addWorkoutOpen, setAddWorkoutOpen] = useState(false);
   const [guidedWorkout, setGuidedWorkout] = useState<GuidedWorkout | null>(null);
+  const [guidedPlan, setGuidedPlan] = useState<GuidedPlanSummary | null>(null);
   const [homeOverlay, setHomeOverlay] = useState<HomeOverlay>(null);
   const [settingsView, setSettingsView] = useState<AthleteSettingsView>("settings");
   const [weekProgressRefreshKey, setWeekProgressRefreshKey] = useState(0);
@@ -151,7 +177,7 @@ export default function App() {
     const titleEntry = TAB_TITLES[tab];
     const title =
       tab === "home" && guidedWorkout
-        ? guidedWorkout.title
+        ? (guidedPlan?.activityName ?? guidedWorkout.title)
         : tab === "home" && homeOverlay
           ? HOME_OVERLAY_TITLES[homeOverlay]
           : tab === "settings" && settingsView === "my-plan"
@@ -165,7 +191,10 @@ export default function App() {
         : undefined;
     const onShellBack =
       tab === "home" && guidedWorkout
-        ? () => setGuidedWorkout(null)
+        ? () => {
+            setGuidedWorkout(null);
+            setGuidedPlan(null);
+          }
         : tab === "home" && homeOverlay
           ? () => setHomeOverlay(null)
           : tab === "settings" && settingsView === "my-plan"
@@ -201,10 +230,9 @@ export default function App() {
                 const next = id as AthleteTab;
                 if (next === "home") {
                   setHomeOverlay(null);
-                  setGuidedWorkout(null);
-                } else {
-                  setGuidedWorkout(null);
                 }
+                setGuidedWorkout(null);
+                setGuidedPlan(null);
                 if (next !== "settings") {
                   setSettingsView("settings");
                 }
@@ -220,20 +248,28 @@ export default function App() {
             />
           }
         >
-          {tab === "home" ? (
+          {tab === "home" && guidedWorkout ? (
+            <GuidedWorkoutPlayer
+              workout={guidedWorkout}
+              plan={guidedPlan}
+              onClose={() => {
+                setGuidedWorkout(null);
+                setGuidedPlan(null);
+              }}
+            />
+          ) : tab === "home" ? (
             homeOverlay === "hall-of-fame" ? (
               <AthleteHallOfFamePanel />
             ) : homeOverlay === "nutrition" ? (
               <AthleteNutritionPanel />
             ) : homeOverlay === "workouts" ? (
-              guidedWorkout ? (
-                <GuidedWorkoutPlayer workout={guidedWorkout} onClose={() => setGuidedWorkout(null)} />
-              ) : (
-                <AthleteWorkoutsPanel
-                  refreshKey={sessionsCompleted}
-                  onStartGuided={setGuidedWorkout}
-                />
-              )
+              <AthleteWorkoutsPanel
+                refreshKey={sessionsCompleted}
+                onStartGuided={(workout) => {
+                  setGuidedPlan(null);
+                  setGuidedWorkout(workout);
+                }}
+              />
             ) : homeOverlay === "assistant" ? (
               <AthleteChatPanel />
             ) : (
@@ -254,7 +290,12 @@ export default function App() {
                   onOpenHallOfFame={() => setHomeOverlay("hall-of-fame")}
                 />
                 <AthleteQuickActions onAction={setHomeOverlay} />
-                <AthleteUpcomingSessionsPanel refreshKey={coachesRefreshKey > 0 ? String(coachesRefreshKey) : undefined} />
+                <AthleteUpcomingSessionsPanel
+                  refreshKey={coachesRefreshKey > 0 ? String(coachesRefreshKey) : undefined}
+                  onOpenGuided={(session) => {
+                    void openPlannedWorkout(session, setGuidedWorkout, setGuidedPlan);
+                  }}
+                />
                 <AthleteLastSessionPanel refreshKey={sessionsCompleted} />
               </PullToRefresh>
             )

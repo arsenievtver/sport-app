@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "r
 import { fetchAthleteUpcomingSessions, resolveMediaUrl } from "@sport-app/api-client";
 import {
   formatAthleteUpcomingSessionDay,
+  formatPlannedSessionLoad,
   type AthleteUpcomingSession,
 } from "@sport-app/shared";
 import { SessionsBalanceBadge, useLiveDataRefresh, usePullToRefresh } from "@sport-app/ui";
@@ -10,16 +11,25 @@ function sessionKey(session: AthleteUpcomingSession): string {
   return `${session.coach_id}-${session.occurrence_date}-${session.start_time}`;
 }
 
-function UpcomingSessionItem({ session }: { session: AthleteUpcomingSession }) {
+function UpcomingSessionItem({
+  session,
+  onOpenGuided,
+}: {
+  session: AthleteUpcomingSession;
+  onOpenGuided?: (session: AthleteUpcomingSession) => void;
+}) {
   const avatarUrl = resolveMediaUrl(session.coach_avatar_url);
   const coachInitial = (session.coach_display_name?.slice(0, 1) ?? "?").toUpperCase();
-
-  return (
-    <div className="athlete-home-sessions__item">
+  const load = formatPlannedSessionLoad(session);
+  const open = session.guided_workout_id && onOpenGuided ? () => onOpenGuided(session) : null;
+  const body = (
+    <>
       <div className="athlete-home-sessions__time">{session.start_time}</div>
       {session.activity_name ? (
-        <div className="athlete-home-sessions__activity text-secondary">{session.activity_name}</div>
+        <div className="athlete-home-sessions__activity">{session.activity_name}</div>
       ) : null}
+      {load ? <div className="athlete-home-sessions__load text-secondary">{load}</div> : null}
+      {open ? <div className="athlete-home-sessions__tape text-muted">Лента тренировки</div> : null}
       <div className="athlete-home-sessions__coach">
         {avatarUrl ? (
           <img src={avatarUrl} alt="" className="athlete-home-sessions__avatar" />
@@ -34,11 +44,25 @@ function UpcomingSessionItem({ session }: { session: AthleteUpcomingSession }) {
         <span className="athlete-home-sessions__coach-name">Тренер: {session.coach_display_name}</span>
         <SessionsBalanceBadge balance={session.sessions_balance} />
       </div>
-    </div>
+    </>
+  );
+
+  if (!open) return <div className="athlete-home-sessions__item">{body}</div>;
+
+  return (
+    <button type="button" className="athlete-home-sessions__item athlete-home-sessions__item--open" onClick={open}>
+      {body}
+    </button>
   );
 }
 
-export function AthleteUpcomingSessionsPanel({ refreshKey }: { refreshKey?: string } = {}) {
+export function AthleteUpcomingSessionsPanel({
+  refreshKey,
+  onOpenGuided,
+}: {
+  refreshKey?: string;
+  onOpenGuided?: (session: AthleteUpcomingSession) => void;
+} = {}) {
   const [sessions, setSessions] = useState<AthleteUpcomingSession[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -121,7 +145,7 @@ export function AthleteUpcomingSessionsPanel({ refreshKey }: { refreshKey?: stri
           style={{ "--enter-delay": "160ms" } as CSSProperties}
         >
           {sessions.map((session) => (
-            <UpcomingSessionItem key={sessionKey(session)} session={session} />
+            <UpcomingSessionItem key={sessionKey(session)} session={session} onOpenGuided={onOpenGuided} />
           ))}
         </section>
       )}

@@ -11,6 +11,7 @@ from sqlalchemy.orm import selectinload
 
 from app.models.activity_type import ActivityType
 from app.models.enums import CoachAthleteLinkStatus, CoachAthleteSessionEntryKind
+from app.models.guided_workout import AthleteGuidedWorkout
 from app.models.schedule import CoachScheduleSettings, ScheduleSlotCompletion, ScheduleTemplateSlot, ScheduleWeekException
 from app.models.session_ledger import CoachAthleteSessionEntry
 from app.models.user import AthleteProfile, CoachAthleteLink, CoachProfile
@@ -37,6 +38,8 @@ from app.services.activity_load import (
 from app.services.athlete_weight import AthleteWeightService
 
 DAY_LABELS = ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
+# Same default the coach leaves on the effort slider.
+PLANNED_SESSION_EFFORT = 5
 
 DEFAULT_WORK_DAYS = [0, 1, 2, 3, 4]
 DEFAULT_SLOT_START = time(14, 0)
@@ -370,11 +373,53 @@ class ScheduleService:
 
         first_date = candidates[0][1].occurrence_date
         last_date = first_date + timedelta(days=max(days, 1) - 1)
-        return [
+        chosen = [
             session
             for _, session in candidates
             if first_date <= session.occurrence_date <= last_date
         ]
+        await self._fill_planned_load(athlete_profile, chosen)
+        return chosen
+
+    async def _fill_planned_load(
+        self,
+        athlete_profile: AthleteProfile,
+        sessions: list[AthleteUpcomingSessionResponse],
+    ) -> None:
+        activity_ids = {
+            session.activity_type_id for session in sessions if session.activity_type_id is not None
+        }
+        if not activity_ids:
+            return
+        met_rows = await self.db.execute(
+            select(ActivityType.id, ActivityType.met_value).where(
+                ActivityType.id.in_(activity_ids)
+            )
+        )
+        mets = {row.id: float(row.met_value) for row in met_rows}
+        link_rows = await self.db.execute(
+            select(AthleteGuidedWorkout.activity_type_id, AthleteGuidedWorkout.id).where(
+                AthleteGuidedWorkout.athlete_id == athlete_profile.id,
+                AthleteGuidedWorkout.activity_type_id.in_(activity_ids),
+            )
+        )
+        links = {row.activity_type_id: row.id for row in link_rows if row.activity_type_id}
+        weight_kg = await AthleteWeightService(self.db).get_current_weight_kg(athlete_profile)
+        for session in sessions:
+            activity_id = session.activity_type_id
+            if activity_id is None or activity_id not in mets:
+                continue
+            met = mets[activity_id]
+            session.met_value = met
+            session.guided_workout_id = links.get(activity_id)
+            if weight_kg is None:
+                continue
+            effective = calculate_effective_met(met, PLANNED_SESSION_EFFORT)
+            session.calories_kcal = calculate_workout_calories(
+                effective,
+                session.duration_min,
+                weight_kg,
+            )
 
     async def list_upcoming_slots_with_dt(
         self,

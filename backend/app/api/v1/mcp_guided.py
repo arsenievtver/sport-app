@@ -16,6 +16,7 @@ from app.core.database import get_db
 from app.core.deps import bearer_scheme
 from app.schemas.guided_workout import GuidedBlock, GuidedWorkoutValidationError
 from app.services.guided_workout import GuidedWorkoutService, workout_payload
+from app.services.schedule import ScheduleService
 
 router = APIRouter(prefix="/mcp")
 
@@ -53,6 +54,11 @@ class McpGuidedWorkoutWrite(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     source_text: str = ""
     blocks: list[GuidedBlock] = Field(min_length=1, max_length=40)
+    activity: str = ""
+
+
+class McpAttachActivity(BaseModel):
+    activity: str = Field(min_length=1, max_length=200)
 
 
 class McpGuidedWorkoutReplace(BaseModel):
@@ -93,6 +99,9 @@ async def list_guided_workouts(
                 "id": str(item.id),
                 "title": item.title,
                 "blocks": [block.title for block in item.blocks],
+                "activity_type_id": (
+                    str(item.activity_type_id) if item.activity_type_id else None
+                ),
                 "created_at": item.created_at.isoformat(),
             }
             for item in rows
@@ -109,9 +118,15 @@ async def create_guided_workout(
     try:
         profile = await service.resolve_athlete(data.athlete)
         row = await service.create(profile.id, data.title, data.source_text, data.blocks)
+        activity_name = None
+        if data.activity.strip():
+            activity_name = await service.attach_to_schedule_activity(row, data.activity)
     except GuidedWorkoutValidationError as exc:
         raise _validation_error(exc) from exc
-    return {"ok": True, "workout": workout_payload(row)}
+    payload = workout_payload(row)
+    if activity_name:
+        payload["activity_name"] = activity_name
+    return {"ok": True, "workout": payload}
 
 
 @router.get("/guided-workouts/{workout_id}", dependencies=[Depends(require_mcp_token)])
@@ -139,6 +154,45 @@ async def replace_guided_workout(
     except GuidedWorkoutValidationError as exc:
         raise _validation_error(exc) from exc
     return {"ok": True, "workout": workout_payload(row)}
+
+
+@router.post(
+    "/guided-workouts/{workout_id}/activity",
+    dependencies=[Depends(require_mcp_token)],
+)
+async def attach_guided_workout(
+    workout_id: UUID,
+    data: McpAttachActivity,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict[str, Any]:
+    service = GuidedWorkoutService(db)
+    try:
+        row = await service.get(workout_id)
+        activity_name = await service.attach_to_schedule_activity(row, data.activity)
+    except GuidedWorkoutValidationError as exc:
+        raise _validation_error(exc) from exc
+    payload = workout_payload(row)
+    payload["activity_name"] = activity_name
+    return {"ok": True, "workout": payload}
+
+
+@router.get("/schedule", dependencies=[Depends(require_mcp_token)])
+async def list_schedule(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    athlete: str = Query(min_length=1),
+    days: int = Query(default=14, ge=1, le=56),
+) -> dict[str, Any]:
+    service = GuidedWorkoutService(db)
+    try:
+        profile = await service.resolve_athlete(athlete)
+    except GuidedWorkoutValidationError as exc:
+        raise _validation_error(exc) from exc
+    sessions = await ScheduleService(db).list_upcoming_for_athlete(profile, days=days)
+    return {
+        "ok": True,
+        "athlete_id": str(profile.id),
+        "sessions": [session.model_dump(mode="json") for session in sessions],
+    }
 
 
 @router.delete("/guided-workouts/{workout_id}", dependencies=[Depends(require_mcp_token)])

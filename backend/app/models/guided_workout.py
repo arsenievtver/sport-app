@@ -21,3 +21,10 @@ class AthleteGuidedWorkout(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     title: Mapped[str] = mapped_column(String(200), nullable=False)
     source_text: Mapped[str | None] = mapped_column(Text)
     blocks: Mapped[list] = mapped_column(JSONB, nullable=False)
+    # Вид из расписания. Калории и MET считаются у него, лента только открывается по нажатию.
+    activity_type_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("activity_types.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )

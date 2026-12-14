@@ -22,13 +22,15 @@ logger = logging.getLogger(__name__)
 
 INSTRUCTIONS = """
 Тренировки пишутся на сервер sport-app (рабочий сайт), не в локальную базу.
-Сначала list_athletes, потом create_guided_workout.
+Сначала list_athletes, потом list_schedule — там имя вида, MET и ккал.
+Ленту пиши create_guided_workout и крепи к этому имени через activity
+или attach_guided_workout. Калории считает вид в расписании, не лента.
 Интервал идёт сам. Силовая ждёт отметку подхода.
 Открытый блок идёт, пока атлет не скажет «готово».
 Отдых, который тренер не написал, задай явно.
 Не выдумывай вес или повторы.
-cue — короткая фраза в наушники.
-Полный текст клади в source_text и в detail.
+cue раунда — фраза тренера целиком, без сжатия смысла.
+Полный текст клади ещё и в source_text.
 """.strip()
 
 CREATE_DESCRIPTION = """
@@ -41,6 +43,8 @@ kind=sets: атлет отмечает подход сам.
 sets — reps, load_kg, note. rest_sec после каждого подхода.
 kind=open: без таймера, пока атлет не нажмёт «готово».
 Если тренер не написал отдых: мешок 60, база 120, пресс 60.
+activity — имя вида из расписания, например бокс.
+Тогда лента открывается с главной. MET и ккал остаются у вида.
 """.strip()
 
 mcp = MCPServer(
@@ -110,6 +114,7 @@ async def create_guided_workout(
     title: str,
     blocks: list[GuidedBlock],
     source_text: str = "",
+    activity: str = "",
 ) -> str:
     return await _call(
         "POST",
@@ -119,7 +124,23 @@ async def create_guided_workout(
             "title": title,
             "source_text": source_text,
             "blocks": _blocks(blocks),
+            "activity": activity,
         },
+    )
+
+
+@mcp.tool(description="Расписание атлета: вид, MET, ккал и id ленты, если она прикреплена.")
+async def list_schedule(athlete: str, days: int = 14) -> str:
+    params = httpx.QueryParams({"athlete": athlete, "days": str(days)})
+    return await _call("GET", f"/mcp/schedule?{params}")
+
+
+@mcp.tool(description="Прикрепить готовую ленту к виду из расписания. activity — имя или id.")
+async def attach_guided_workout(workout_id: str, activity: str) -> str:
+    return await _call(
+        "POST",
+        f"/mcp/guided-workouts/{workout_id}/activity",
+        {"activity": activity},
     )
 
 

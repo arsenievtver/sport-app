@@ -133,6 +133,7 @@ class GuidedWorkoutResponse(BaseModel):
     source_text: str | None = None
     blocks: list[GuidedBlock]
     created_at: datetime
+    activity_type_id: UUID | None = None
 
 
 def parse_guided_blocks(raw: list[Any]) -> list[dict[str, Any]]:

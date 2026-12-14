@@ -41,9 +41,13 @@ export type GuidedWorkout = {
   source_text?: string | null;
   blocks: GuidedBlock[];
   created_at: string;
+  activity_type_id?: string | null;
 };
 
-export type PlayerPhase = "work" | "rest" | "paused" | "done";
+/** Three short prep beeps. The long beep, and the round clock, start after this. */
+export const GUIDED_PREP_MS = 900;
+
+export type PlayerPhase = "ready" | "work" | "rest" | "paused" | "done";
 
 export type PlayerState = {
   blockIndex: number;
@@ -52,11 +56,14 @@ export type PlayerState = {
   endsAt: number | null;
   pausedRemainingMs: number | null;
   midpointFired: boolean;
-  resumePhase: "work" | "rest" | null;
+  resumePhase: "ready" | "work" | "rest" | null;
 };
 
+/** prep — three shorts. go — the long start beep. start — both, when there is no clock. */
+export type GuidedBell = "prep" | "go" | "start" | "end" | "finish";
+
 export type PlayerEffect = {
-  bell: boolean;
+  bell: GuidedBell | null;
   say: string | null;
 };
 
@@ -72,7 +79,7 @@ export type PlayerResult = {
   effect: PlayerEffect;
 };
 
-const SILENT: PlayerEffect = { bell: false, say: null };
+const SILENT: PlayerEffect = { bell: null, say: null };
 
 type Script = { blocks: GuidedBlock[] };
 
@@ -180,22 +187,55 @@ function unchanged(state: PlayerState): PlayerResult {
   return { state, effect: SILENT };
 }
 
+function finish(): PlayerResult {
+  return { state: doneState(), effect: { bell: "finish", say: "Конец" } };
+}
+
+function beginIntervalWork(workout: Script, state: PlayerState, now: number): PlayerResult {
+  const block = workout.blocks[state.blockIndex];
+  if (!block || block.kind !== "interval") return finish();
+  return {
+    state: {
+      blockIndex: state.blockIndex,
+      stepIndex: state.stepIndex,
+      phase: "work",
+      endsAt: now + block.work_sec * 1000,
+      pausedRemainingMs: null,
+      midpointFired: false,
+      resumePhase: null,
+    },
+    effect: { bell: "go", say: guidedCurrentCue(block, state.stepIndex) },
+  };
+}
+
 function enterStep(workout: Script, blockIndex: number, stepIndex: number, now: number): PlayerResult {
   const block = workout.blocks[blockIndex];
-  if (!block) {
-    return { state: doneState(), effect: { bell: true, say: "Конец" } };
+  if (!block) return finish();
+  if (block.kind === "interval") {
+    return {
+      state: {
+        blockIndex,
+        stepIndex,
+        phase: "ready",
+        endsAt: now + GUIDED_PREP_MS,
+        pausedRemainingMs: null,
+        midpointFired: false,
+        resumePhase: null,
+      },
+      effect: { bell: "prep", say: null },
+    };
   }
   return {
     state: {
       blockIndex,
       stepIndex,
       phase: "work",
-      endsAt: block.kind === "interval" ? now + block.work_sec * 1000 : null,
+      endsAt: null,
       pausedRemainingMs: null,
       midpointFired: false,
       resumePhase: null,
     },
-    effect: { bell: true, say: guidedCurrentCue(block, stepIndex) },
+    effect: { bell: "start", say: guidedCurrentCue(block, stepIndex) },
   };
 }
 
@@ -220,7 +260,7 @@ function afterWork(workout: Script, state: PlayerState, now: number): PlayerResu
         midpointFired: false,
         resumePhase: null,
       },
-      effect: { bell: true, say: "Отдых" },
+      effect: { bell: "end", say: "Отдых" },
     };
   }
   return advanceAfterRest(workout, state, now);
@@ -240,7 +280,9 @@ export function reduceGuidedPlayer(
   if (state.phase === "done") return unchanged(state);
 
   if (event.type === "pause") {
-    if (state.phase !== "work" && state.phase !== "rest") return unchanged(state);
+    if (state.phase !== "work" && state.phase !== "rest" && state.phase !== "ready") {
+      return unchanged(state);
+    }
     return {
       state: {
         ...state,
@@ -274,8 +316,14 @@ export function reduceGuidedPlayer(
     if (!cue) return unchanged(state);
     return {
       state: { ...state, midpointFired: true },
-      effect: { bell: false, say: cue },
+      effect: { bell: null, say: cue },
     };
+  }
+
+  if (state.phase === "ready") {
+    if (event.type === "expire" && (state.endsAt == null || now < state.endsAt)) return unchanged(state);
+    if (event.type === "expire" || event.type === "complete") return beginIntervalWork(workout, state, now);
+    return unchanged(state);
   }
 
   if (event.type === "expire") {
