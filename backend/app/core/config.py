@@ -69,9 +69,17 @@ class Settings(BaseSettings):
     vapid_subject: str = "mailto:admin@athlete-app.ru"
     push_reminder_minutes_before: int = 60
 
-    @field_validator("vapid_public_key", "vapid_private_key", mode="before")
+    # Bearer for the Cursor MCP that writes guided workouts on this server.
+    guided_workout_mcp_token: str | None = None
+
+    @field_validator(
+        "vapid_public_key",
+        "vapid_private_key",
+        "guided_workout_mcp_token",
+        mode="before",
+    )
     @classmethod
-    def normalize_vapid_keys(cls, value: object) -> object:
+    def strip_secret(cls, value: object) -> object:
         if isinstance(value, str):
             cleaned = value.strip().strip("'").strip('"').replace("\\n", "\n").strip()
             return cleaned or None

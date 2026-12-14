@@ -1,26 +1,27 @@
-"""Stdio MCP server. Cursor launches it via scripts/guided-workout-mcp.sh."""
+"""Cursor MCP. Talks to the sport-app API, not to a local database.
+
+SPORT_APP_API_URL defaults to the working site.
+SPORT_APP_MCP_TOKEN is loaded from .cursor/mcp.env by scripts/guided-workout-mcp.sh.
+The same token must be GUIDED_WORKOUT_MCP_TOKEN on the server.
+"""
 
 from __future__ import annotations
 
 import json
 import logging
+import os
 import sys
-import uuid
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from typing import Any
 
+import httpx
 from mcp.server.mcpserver import MCPServer
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.database import async_session_factory
-from app.schemas.guided_workout import GuidedBlock, GuidedWorkoutValidationError
-from app.services.guided_workout import GuidedWorkoutService, workout_payload
+from app.schemas.guided_workout import GuidedBlock
 
 logger = logging.getLogger(__name__)
 
 INSTRUCTIONS = """
-Тренировки атлета с таймером и короткими фразами.
+Тренировки пишутся на сервер sport-app (рабочий сайт), не в локальную базу.
 Сначала list_athletes, потом create_guided_workout.
 Интервал идёт сам. Силовая ждёт отметку подхода.
 Открытый блок идёт, пока атлет не скажет «готово».
@@ -31,7 +32,7 @@ cue — короткая фраза в наушники.
 """.strip()
 
 CREATE_DESCRIPTION = """
-Записать атлету тренировку для плеера.
+Записать атлету тренировку на сервере.
 athlete — id, телефон или часть имени.
 Если имя неоднозначно, вернётся список и запись не создастся.
 kind=interval: work_sec, затем rest_sec, на каждый раунд в rounds.
@@ -54,44 +55,53 @@ def _json(payload: dict[str, Any]) -> str:
 
 
 def _blocks(blocks: list[GuidedBlock]) -> list[dict[str, Any]]:
-    return [block.model_dump() for block in blocks]
+    return [block.model_dump(mode="json", exclude_none=True) for block in blocks]
 
 
-@asynccontextmanager
-async def _session() -> AsyncIterator[AsyncSession]:
-    async with async_session_factory() as db:
-        try:
-            yield db
-            await db.commit()
-        except Exception:
-            await db.rollback()
-            raise
+def _config() -> tuple[str, str] | str:
+    base = os.environ.get("SPORT_APP_API_URL", "https://my.athlete-app.ru/api/v1").strip().rstrip("/")
+    token = os.environ.get("SPORT_APP_MCP_TOKEN", "").strip()
+    if not token:
+        return "Нет SPORT_APP_MCP_TOKEN. Он лежит в .cursor/mcp.env и на сервере."
+    return base, token
 
 
-def _workout_id(value: str) -> uuid.UUID:
+async def _call(method: str, path: str, body: dict[str, Any] | None = None) -> str:
+    configured = _config()
+    if isinstance(configured, str):
+        return _json({"ok": False, "error": configured})
+    base, token = configured
     try:
-        return uuid.UUID(value.strip())
-    except ValueError as exc:
-        raise GuidedWorkoutValidationError("Некорректный id тренировки") from exc
-
-
-def _fail(exc: Exception) -> str:
-    if isinstance(exc, GuidedWorkoutValidationError):
-        return _json({"ok": False, "error": str(exc)})
-    logger.exception("guided workout mcp failed")
-    return _json({"ok": False, "error": "Не удалось записать тренировку"})
+        async with httpx.AsyncClient(
+            base_url=base,
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=30,
+        ) as client:
+            response = await client.request(method, path, json=body)
+    except httpx.HTTPError as exc:
+        logger.exception("mcp request failed")
+        return _json({"ok": False, "error": f"Сервер недоступен: {exc}"})
+    try:
+        payload = response.json()
+    except json.JSONDecodeError:
+        payload = {"detail": response.text}
+    if response.status_code >= 400:
+        detail = payload.get("detail", payload) if isinstance(payload, dict) else payload
+        return _json({"ok": False, "error": detail, "status": response.status_code})
+    if isinstance(payload, dict):
+        return _json(payload)
+    return _json({"ok": True, "result": payload})
 
 
 @mcp.tool(
-    description="Атлеты: id, имя, телефон. Пустой query — все, иначе id, телефон или часть имени.",
+    description="Атлеты на сервере: id, имя, телефон. Пустой query — все.",
 )
 async def list_athletes(query: str = "") -> str:
-    try:
-        async with _session() as db:
-            athletes = await GuidedWorkoutService(db).list_athletes(query)
-        return _json({"ok": True, "athletes": athletes})
-    except Exception as exc:
-        return _fail(exc)
+    path = "/mcp/athletes"
+    cleaned = query.strip()
+    if cleaned:
+        path = f"/mcp/athletes?{httpx.QueryParams({'query': cleaned})}"
+    return await _call("GET", path)
 
 
 @mcp.tool(description=CREATE_DESCRIPTION)
@@ -101,78 +111,46 @@ async def create_guided_workout(
     blocks: list[GuidedBlock],
     source_text: str = "",
 ) -> str:
-    try:
-        async with _session() as db:
-            service = GuidedWorkoutService(db)
-            profile = await service.resolve_athlete(athlete)
-            row = await service.create(profile.id, title, source_text, _blocks(blocks))
-            payload = workout_payload(row)
-        return _json({"ok": True, "workout": payload})
-    except Exception as exc:
-        return _fail(exc)
+    return await _call(
+        "POST",
+        "/mcp/guided-workouts",
+        {
+            "athlete": athlete,
+            "title": title,
+            "source_text": source_text,
+            "blocks": _blocks(blocks),
+        },
+    )
 
 
-@mcp.tool(description="Тренировки атлета для плеера: id, название и названия блоков.")
+@mcp.tool(description="Тренировки атлета на сервере: id, название и названия блоков.")
 async def list_guided_workouts(athlete: str) -> str:
-    try:
-        async with _session() as db:
-            service = GuidedWorkoutService(db)
-            profile = await service.resolve_athlete(athlete)
-            rows = await service.list_for_athlete(profile.id)
-        workouts = [
-            {
-                "id": str(item.id),
-                "title": item.title,
-                "blocks": [block.title for block in item.blocks],
-                "created_at": item.created_at.isoformat(),
-            }
-            for item in rows
-        ]
-        return _json({"ok": True, "athlete_id": str(profile.id), "workouts": workouts})
-    except Exception as exc:
-        return _fail(exc)
+    params = httpx.QueryParams({"athlete": athlete})
+    return await _call("GET", f"/mcp/guided-workouts?{params}")
 
 
-@mcp.tool(description="Полная тренировка по id: блоки, фразы, исходный текст.")
+@mcp.tool(description="Полная тренировка на сервере по id.")
 async def get_guided_workout(workout_id: str) -> str:
-    try:
-        async with _session() as db:
-            row = await GuidedWorkoutService(db).get(_workout_id(workout_id))
-            payload = workout_payload(row)
-        return _json({"ok": True, "workout": payload})
-    except Exception as exc:
-        return _fail(exc)
+    return await _call("GET", f"/mcp/guided-workouts/{workout_id}")
 
 
-@mcp.tool(description="Заменить название, текст и блоки уже записанной тренировки.")
+@mcp.tool(description="Заменить название, текст и блоки тренировки на сервере.")
 async def replace_guided_workout(
     workout_id: str,
     title: str,
     blocks: list[GuidedBlock],
     source_text: str = "",
 ) -> str:
-    try:
-        async with _session() as db:
-            row = await GuidedWorkoutService(db).replace(
-                _workout_id(workout_id),
-                title,
-                source_text,
-                _blocks(blocks),
-            )
-            payload = workout_payload(row)
-        return _json({"ok": True, "workout": payload})
-    except Exception as exc:
-        return _fail(exc)
+    return await _call(
+        "PUT",
+        f"/mcp/guided-workouts/{workout_id}",
+        {"title": title, "source_text": source_text, "blocks": _blocks(blocks)},
+    )
 
 
-@mcp.tool(description="Удалить тренировку плеера по id.")
+@mcp.tool(description="Удалить тренировку на сервере по id.")
 async def delete_guided_workout(workout_id: str) -> str:
-    try:
-        async with _session() as db:
-            await GuidedWorkoutService(db).delete(_workout_id(workout_id))
-        return _json({"ok": True, "deleted": workout_id})
-    except Exception as exc:
-        return _fail(exc)
+    return await _call("DELETE", f"/mcp/guided-workouts/{workout_id}")
 
 
 def main() -> None:
