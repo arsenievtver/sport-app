@@ -17,7 +17,7 @@ BOXING = [
         "title": "Прыжки на скакалке",
         "cue": "Скакалка",
         "work_sec": 180,
-        "rest_sec": 0,
+        "rest_sec": 60,
         "rounds": [{"cue": "Скакалка"}],
     },
     {
@@ -25,7 +25,7 @@ BOXING = [
         "title": "Бой с тенью",
         "cue": "Бой с тенью",
         "work_sec": 120,
-        "rest_sec": 0,
+        "rest_sec": 60,
         "rounds": [{"cue": "Бой с тенью"}],
     },
     {
@@ -33,7 +33,7 @@ BOXING = [
         "title": "Мяч, координация",
         "cue": "Мяч, координация",
         "work_sec": 120,
-        "rest_sec": 0,
+        "rest_sec": 60,
         "rounds": [{"cue": "Мяч, координация"}],
     },
     {

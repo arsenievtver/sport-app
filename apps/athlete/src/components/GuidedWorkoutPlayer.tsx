@@ -50,45 +50,64 @@ function primeGuidedAudio(): void {
 
 let speakTimer = 0;
 
-function tone(freq: number, at: number, duration: number, peak: number): void {
+/** Sports-timer beep or a two-note start horn. Square wave, not a soft sine. */
+function blast(
+  freq: number,
+  at: number,
+  duration: number,
+  peak: number,
+  voice: "beep" | "horn",
+): void {
   primeGuidedAudio();
   const ctx = sharedAudio;
   if (!ctx) return;
-  const osc = ctx.createOscillator();
-  const gain = ctx.createGain();
   const start = ctx.currentTime + at;
-  osc.type = "sine";
-  osc.frequency.value = freq;
-  gain.gain.setValueAtTime(0.0001, start);
-  gain.gain.exponentialRampToValueAtTime(Math.max(peak, 0.0002), start + 0.012);
-  gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
-  osc.connect(gain);
-  gain.connect(ctx.destination);
-  osc.start(start);
-  osc.stop(start + duration + 0.02);
+  const filter = ctx.createBiquadFilter();
+  filter.type = "bandpass";
+  filter.frequency.value = voice === "beep" ? freq : freq * 1.35;
+  filter.Q.value = voice === "beep" ? 6 : 0.85;
+  const master = ctx.createGain();
+  master.gain.setValueAtTime(0.0001, start);
+  master.gain.linearRampToValueAtTime(peak, start + 0.004);
+  master.gain.exponentialRampToValueAtTime(0.0001, start + Math.max(duration, 0.02));
+  filter.connect(master);
+  master.connect(ctx.destination);
+  const ratios = voice === "beep" ? [1] : [1, 1.5];
+  for (const ratio of ratios) {
+    const osc = ctx.createOscillator();
+    osc.type = "square";
+    osc.frequency.value = freq * ratio;
+    const gain = ctx.createGain();
+    gain.gain.value = ratio === 1 ? 0.72 : 0.38;
+    osc.connect(gain);
+    gain.connect(filter);
+    osc.start(start);
+    osc.stop(start + duration + 0.03);
+  }
 }
 
 function playPrep(): void {
-  tone(988, 0, 0.09, 0.2);
-  tone(988, 0.28, 0.09, 0.2);
-  tone(988, 0.56, 0.09, 0.22);
+  blast(1960, 0, 0.055, 0.72, "beep");
+  blast(1960, 0.22, 0.055, 0.72, "beep");
+  blast(1960, 0.44, 0.055, 0.78, "beep");
 }
 
 function playGo(at = 0): void {
-  tone(740, at, 0.55, 0.34);
+  blast(620, at, 0.5, 0.9, "horn");
 }
 
 function playEnd(): void {
-  tone(880, 0, 0.2, 0.34);
-  tone(880, 0.16, 0.2, 0.34);
-  tone(1175, 0.32, 0.5, 0.4);
+  blast(300, 0, 0.46, 0.82, "horn");
+}
+
+function playWarn(): void {
+  blast(1760, 0, 0.06, 0.74, "beep");
+  blast(1760, 0.16, 0.06, 0.74, "beep");
 }
 
 function playFinish(): void {
-  tone(523, 0, 0.18, 0.32);
-  tone(659, 0.14, 0.18, 0.34);
-  tone(784, 0.28, 0.18, 0.36);
-  tone(1046, 0.42, 0.72, 0.42);
+  blast(466, 0, 0.18, 0.8, "horn");
+  blast(700, 0.16, 0.42, 0.92, "horn");
 }
 
 function speak(text: string, delayMs: number): void {
@@ -111,18 +130,21 @@ function playEffect(effect: PlayerEffect): void {
     playGo(0.84);
   }
   if (effect.bell === "end") playEnd();
+  if (effect.bell === "warn") playWarn();
   if (effect.bell === "finish") playFinish();
   if (!effect.say) return;
   const delay =
     effect.bell === "go"
-      ? 180
+      ? 160
       : effect.bell === "start"
-        ? 1050
+        ? 980
         : effect.bell === "end"
-          ? 620
-          : effect.bell === "finish"
-            ? 980
-            : 40;
+          ? 280
+          : effect.bell === "warn"
+            ? 360
+            : effect.bell === "finish"
+              ? 520
+              : 40;
   speak(effect.say, delay);
 }
 
@@ -204,6 +226,19 @@ export function GuidedWorkoutPlayer({ workout, plan = null, onClose }: GuidedWor
           return;
         }
       }
+      if (
+        current.phase === "rest" &&
+        !current.warningFired &&
+        current.endsAt != null &&
+        block &&
+        block.rest_sec > 10
+      ) {
+        const left = current.endsAt - tick;
+        if (left <= 10_000 && left > 400) {
+          apply({ type: "warn" });
+          return;
+        }
+      }
       if (current.endsAt != null && tick >= current.endsAt) apply({ type: "expire" });
     }, 200);
     return () => window.clearInterval(id);
@@ -226,8 +261,8 @@ export function GuidedWorkoutPlayer({ workout, plan = null, onClose }: GuidedWor
           <p className="guided-player__plan text-secondary">{planLoadLine(plan)}</p>
         ) : null}
         <p className="guided-plan__lead text-secondary">
-          Три коротких гудка — приготовься, длинный — начало. Конец раунда звучит громче. Экран
-          лучше не гасить: таймер идёт, пока тренировка открыта.
+          Три коротких сигнала — приготовься, гудок — начало. За десять секунд до конца отдыха
+          ещё один сигнал. Экран лучше не гасить: таймер идёт, пока тренировка открыта.
         </p>
         <ol className="guided-plan__list">
           {workout.blocks.map((block, index) => (

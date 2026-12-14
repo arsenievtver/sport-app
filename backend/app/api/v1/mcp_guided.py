@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 import secrets
+from datetime import time
 from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.deps import bearer_scheme
+from app.models.activity_type import ActivityType
+from app.models.enums import CoachAthleteLinkStatus
+from app.models.user import CoachAthleteLink
 from app.schemas.guided_workout import GuidedBlock, GuidedWorkoutValidationError
 from app.services.guided_workout import GuidedWorkoutService, workout_payload
 from app.services.schedule import ScheduleService
@@ -59,6 +64,13 @@ class McpGuidedWorkoutWrite(BaseModel):
 
 class McpAttachActivity(BaseModel):
     activity: str = Field(min_length=1, max_length=200)
+
+
+class McpSlotActivity(BaseModel):
+    athlete: str = Field(min_length=1, max_length=200)
+    day_of_week: int = Field(ge=0, le=6)
+    start_time: str = Field(min_length=4, max_length=5)
+    activity_id: UUID
 
 
 class McpGuidedWorkoutReplace(BaseModel):
@@ -192,6 +204,88 @@ async def list_schedule(
         "ok": True,
         "athlete_id": str(profile.id),
         "sessions": [session.model_dump(mode="json") for session in sessions],
+    }
+
+
+def _clock(value: str) -> time:
+    parts = value.strip().split(":")
+    if len(parts) != 2 or not all(part.isdigit() for part in parts):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Время в формате ЧЧ:ММ")
+    hour, minute = int(parts[0]), int(parts[1])
+    if hour > 23 or minute > 59:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Время в формате ЧЧ:ММ")
+    return time(hour, minute)
+
+
+def _contains(value: str) -> str:
+    escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+@router.get("/activities", dependencies=[Depends(require_mcp_token)])
+async def search_activities(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    query: str = "",
+    athlete: str = "",
+) -> dict[str, Any]:
+    coach_ids: list[UUID] = []
+    if athlete.strip():
+        try:
+            profile = await GuidedWorkoutService(db).resolve_athlete(athlete)
+        except GuidedWorkoutValidationError as exc:
+            raise _validation_error(exc) from exc
+        coach_rows = await db.execute(
+            select(CoachAthleteLink.coach_id).where(
+                CoachAthleteLink.athlete_id == profile.id,
+                CoachAthleteLink.status == CoachAthleteLinkStatus.active,
+            )
+        )
+        coach_ids = list(coach_rows.scalars().all())
+    stmt = (
+        select(ActivityType.id, ActivityType.name_ru, ActivityType.met_value)
+        .where(ActivityType.is_active.is_(True))
+        .order_by(ActivityType.name_ru)
+        .limit(20)
+    )
+    if coach_ids:
+        stmt = stmt.where(
+            or_(ActivityType.owner_coach_id.is_(None), ActivityType.owner_coach_id.in_(coach_ids))
+        )
+    else:
+        stmt = stmt.where(ActivityType.owner_coach_id.is_(None))
+    cleaned = query.strip()
+    if cleaned:
+        stmt = stmt.where(ActivityType.name_ru.ilike(_contains(cleaned), escape="\\"))
+    rows = (await db.execute(stmt)).all()
+    return {
+        "ok": True,
+        "activities": [
+            {"id": str(row.id), "name": row.name_ru, "met_value": row.met_value} for row in rows
+        ],
+    }
+
+
+@router.post("/schedule/activity", dependencies=[Depends(require_mcp_token)])
+async def assign_schedule_activity(
+    data: McpSlotActivity,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict[str, Any]:
+    service = GuidedWorkoutService(db)
+    try:
+        profile = await service.resolve_athlete(data.athlete)
+    except GuidedWorkoutValidationError as exc:
+        raise _validation_error(exc) from exc
+    name = await ScheduleService(db).set_athlete_slot_activity(
+        profile,
+        data.day_of_week,
+        _clock(data.start_time),
+        data.activity_id,
+    )
+    return {
+        "ok": True,
+        "activity_name": name,
+        "day_of_week": data.day_of_week,
+        "start_time": data.start_time,
     }
 
 

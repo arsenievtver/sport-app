@@ -398,12 +398,22 @@ class ScheduleService:
         )
         mets = {row.id: float(row.met_value) for row in met_rows}
         link_rows = await self.db.execute(
-            select(AthleteGuidedWorkout.activity_type_id, AthleteGuidedWorkout.id).where(
+            select(
+                AthleteGuidedWorkout.activity_type_id,
+                AthleteGuidedWorkout.id,
+                AthleteGuidedWorkout.title,
+            ).where(
                 AthleteGuidedWorkout.athlete_id == athlete_profile.id,
                 AthleteGuidedWorkout.activity_type_id.in_(activity_ids),
             )
         )
-        links = {row.activity_type_id: row.id for row in link_rows if row.activity_type_id}
+        links: dict[UUID, UUID] = {}
+        titles: dict[UUID, str] = {}
+        for row in link_rows:
+            if row.activity_type_id is None:
+                continue
+            links[row.activity_type_id] = row.id
+            titles[row.activity_type_id] = row.title
         weight_kg = await AthleteWeightService(self.db).get_current_weight_kg(athlete_profile)
         for session in sessions:
             activity_id = session.activity_type_id
@@ -412,6 +422,8 @@ class ScheduleService:
             met = mets[activity_id]
             session.met_value = met
             session.guided_workout_id = links.get(activity_id)
+            if activity_id in titles:
+                session.activity_name = titles[activity_id]
             if weight_kg is None:
                 continue
             effective = calculate_effective_met(met, PLANNED_SESSION_EFFORT)
@@ -420,6 +432,58 @@ class ScheduleService:
                 session.duration_min,
                 weight_kg,
             )
+
+    async def set_athlete_slot_activity(
+        self,
+        athlete_profile: AthleteProfile,
+        day_of_week: int,
+        start_time: time,
+        activity_type_id: UUID,
+    ) -> str:
+        """Set the sport on a slot this athlete already occupies. Does not move anyone."""
+        link_result = await self.db.execute(
+            select(CoachAthleteLink.coach_id).where(
+                CoachAthleteLink.athlete_id == athlete_profile.id,
+                CoachAthleteLink.status == CoachAthleteLinkStatus.active,
+            )
+        )
+        coach_ids = list(link_result.scalars().all())
+        if not coach_ids:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="У атлета нет тренера")
+        slot_result = await self.db.execute(
+            select(ScheduleTemplateSlot).where(
+                ScheduleTemplateSlot.coach_id.in_(coach_ids),
+                ScheduleTemplateSlot.day_of_week == day_of_week,
+                ScheduleTemplateSlot.start_time == start_time,
+                ScheduleTemplateSlot.athlete_id == athlete_profile.id,
+            )
+        )
+        slots = list(slot_result.scalars().all())
+        if len(slots) != 1:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="В расписании нет такого слота",
+            )
+        slot = slots[0]
+        activity_result = await self.db.execute(
+            select(ActivityType).where(
+                ActivityType.id == activity_type_id,
+                ActivityType.is_active.is_(True),
+                or_(
+                    ActivityType.owner_coach_id.is_(None),
+                    ActivityType.owner_coach_id == slot.coach_id,
+                ),
+            )
+        )
+        activity = activity_result.scalar_one_or_none()
+        if activity is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Вид тренировки не найден",
+            )
+        slot.activity_type_id = activity.id
+        await self.db.flush()
+        return activity.name_ru
 
     async def list_upcoming_slots_with_dt(
         self,

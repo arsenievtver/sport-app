@@ -56,11 +56,15 @@ export type PlayerState = {
   endsAt: number | null;
   pausedRemainingMs: number | null;
   midpointFired: boolean;
+  /** Last 10 seconds of rest already signalled. */
+  warningFired: boolean;
   resumePhase: "ready" | "work" | "rest" | null;
 };
 
-/** prep — three shorts. go — the long start beep. start — both, when there is no clock. */
-export type GuidedBell = "prep" | "go" | "start" | "end" | "finish";
+export const GUIDED_REST_WARNING_MS = 10_000;
+
+/** prep — three race beeps. go — the start horn. start — both, when there is no clock. */
+export type GuidedBell = "prep" | "go" | "start" | "end" | "warn" | "finish";
 
 export type PlayerEffect = {
   bell: GuidedBell | null;
@@ -72,7 +76,8 @@ export type PlayerEvent =
   | { type: "complete" }
   | { type: "pause" }
   | { type: "resume" }
-  | { type: "midpoint" };
+  | { type: "midpoint" }
+  | { type: "warn" };
 
 export type PlayerResult = {
   state: PlayerState;
@@ -179,6 +184,7 @@ function doneState(): PlayerState {
     endsAt: null,
     pausedRemainingMs: null,
     midpointFired: false,
+    warningFired: false,
     resumePhase: null,
   };
 }
@@ -202,6 +208,7 @@ function beginIntervalWork(workout: Script, state: PlayerState, now: number): Pl
       endsAt: now + block.work_sec * 1000,
       pausedRemainingMs: null,
       midpointFired: false,
+      warningFired: false,
       resumePhase: null,
     },
     effect: { bell: "go", say: guidedCurrentCue(block, state.stepIndex) },
@@ -220,6 +227,7 @@ function enterStep(workout: Script, blockIndex: number, stepIndex: number, now: 
         endsAt: now + GUIDED_PREP_MS,
         pausedRemainingMs: null,
         midpointFired: false,
+        warningFired: false,
         resumePhase: null,
       },
       effect: { bell: "prep", say: null },
@@ -233,6 +241,7 @@ function enterStep(workout: Script, blockIndex: number, stepIndex: number, now: 
       endsAt: null,
       pausedRemainingMs: null,
       midpointFired: false,
+      warningFired: false,
       resumePhase: null,
     },
     effect: { bell: "start", say: guidedCurrentCue(block, stepIndex) },
@@ -258,6 +267,7 @@ function afterWork(workout: Script, state: PlayerState, now: number): PlayerResu
         endsAt: now + block.rest_sec * 1000,
         pausedRemainingMs: null,
         midpointFired: false,
+        warningFired: false,
         resumePhase: null,
       },
       effect: { bell: "end", say: "Отдых" },
@@ -317,6 +327,18 @@ export function reduceGuidedPlayer(
     return {
       state: { ...state, midpointFired: true },
       effect: { bell: null, say: cue },
+    };
+  }
+
+  if (event.type === "warn") {
+    const block = workout.blocks[state.blockIndex];
+    if (state.phase !== "rest" || state.warningFired || state.endsAt == null) return unchanged(state);
+    if (!block || block.rest_sec <= 10) return unchanged(state);
+    const left = state.endsAt - now;
+    if (left > GUIDED_REST_WARNING_MS || left < 400) return unchanged(state);
+    return {
+      state: { ...state, warningFired: true },
+      effect: { bell: "warn", say: "Десять секунд" },
     };
   }
 

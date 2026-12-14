@@ -129,6 +129,42 @@ async def create_guided_workout(
     )
 
 
+@mcp.tool(description="Виды тренировок справочника: id, имя, MET. query — часть названия.")
+async def search_activities(query: str = "", athlete: str = "") -> str:
+    params: dict[str, str] = {}
+    if query.strip():
+        params["query"] = query.strip()
+    if athlete.strip():
+        params["athlete"] = athlete.strip()
+    path = "/mcp/activities"
+    if params:
+        path = f"/mcp/activities?{httpx.QueryParams(params)}"
+    return await _call("GET", path)
+
+
+@mcp.tool(
+    description=(
+        "Поставить вид на уже занятый слот. day_of_week: 0 понедельник … 6 воскресенье."
+    ),
+)
+async def assign_schedule_activity(
+    athlete: str,
+    day_of_week: int,
+    start_time: str,
+    activity_id: str,
+) -> str:
+    return await _call(
+        "POST",
+        "/mcp/schedule/activity",
+        {
+            "athlete": athlete,
+            "day_of_week": day_of_week,
+            "start_time": start_time,
+            "activity_id": activity_id,
+        },
+    )
+
+
 @mcp.tool(description="Расписание атлета: вид, MET, ккал и id ленты, если она прикреплена.")
 async def list_schedule(athlete: str, days: int = 14) -> str:
     params = httpx.QueryParams({"athlete": athlete, "days": str(days)})

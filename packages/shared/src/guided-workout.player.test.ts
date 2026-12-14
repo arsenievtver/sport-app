@@ -136,6 +136,30 @@ const restState: PlayerState = reduceGuidedPlayer(
 ).state;
 assert(guidedUpcomingCue({ blocks: [interval] }, restState) === "Вольный", "rest screen names the next cue");
 
+const minute: GuidedBlock = { ...interval, rest_sec: 30, rounds: [{ cue: "Раунд" }, { cue: "Следующий" }] };
+const minuteWork = reduceGuidedPlayer(
+  { blocks: [minute] },
+  startGuidedPlayer({ blocks: [minute] }, NOW).state,
+  { type: "expire" },
+  NOW + PREP,
+);
+const minuteRest = reduceGuidedPlayer({ blocks: [minute] }, minuteWork.state, { type: "expire" }, NOW + PREP + 10_000);
+const earlyWarn = reduceGuidedPlayer(
+  { blocks: [minute] },
+  minuteRest.state,
+  { type: "warn" },
+  (minuteRest.state.endsAt ?? 0) - 11_000,
+);
+assert(earlyWarn.state.warningFired === false && earlyWarn.effect.bell == null, "warning waits until ten seconds");
+const warned = reduceGuidedPlayer(
+  { blocks: [minute] },
+  minuteRest.state,
+  { type: "warn" },
+  (minuteRest.state.endsAt ?? 0) - 9_000,
+);
+assert(warned.effect.bell === "warn" && warned.effect.say === "Десять секунд", "ten seconds left is a signal");
+assert(warned.state.phase === "rest" && warned.state.warningFired, "warning does not end the rest");
+
 assert(spokenSetCue(sets, sets.sets[1]) === "Жим лёжа, 22,5 кило, 12 раз", "half kilos use a comma");
 assert(describeGuidedBlock(interval) === "2 × 0:10, отдых 0:05", "interval summary");
 assert(describeGuidedBlock(open) === "пока не скажешь «готово»", "open summary");
