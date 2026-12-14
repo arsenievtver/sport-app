@@ -98,7 +98,7 @@ function raceStartAudio(): HTMLAudioElement | null {
   if (!raceStartEl) {
     const el = new Audio(RACE_START_SRC);
     el.preload = "auto";
-    el.playsInline = true;
+    el.setAttribute("playsinline", "true");
     raceStartEl = el;
   }
   return raceStartEl;
