@@ -44,11 +44,15 @@ export type GuidedWorkout = {
   activity_type_id?: string | null;
 };
 
-/** Three short prep beeps. The long beep, and the round clock, start after this. */
 /** Ready phase until the long start beep. Matches race-start-beeps.mp3 (go at 3.0s). */
 export const GUIDED_PREP_MS = 3000;
 
-export type PlayerPhase = "ready" | "work" | "rest" | "paused" | "done";
+/** Speak the next exercise this many ms before rest ends (after the 10s warning). */
+export const GUIDED_REST_PREVIEW_MS = 5_000;
+
+export const GUIDED_REST_WARNING_MS = 10_000;
+
+export type PlayerPhase = "announce" | "ready" | "work" | "rest" | "paused" | "done";
 
 export type PlayerState = {
   blockIndex: number;
@@ -59,12 +63,12 @@ export type PlayerState = {
   midpointFired: boolean;
   /** Last 10 seconds of rest already signalled. */
   warningFired: boolean;
-  resumePhase: "ready" | "work" | "rest" | null;
+  /** Next exercise already spoken during rest — skip announce before the race start. */
+  previewFired: boolean;
+  resumePhase: "announce" | "ready" | "work" | "rest" | null;
 };
 
-export const GUIDED_REST_WARNING_MS = 10_000;
-
-/** prep — three race beeps. go — the start horn. start — both, when there is no clock. */
+/** prep — race sample. go — long beep moment (sample already playing). start — race for sets/open. */
 export type GuidedBell = "prep" | "go" | "start" | "end" | "warn" | "finish";
 
 export type PlayerEffect = {
@@ -78,7 +82,8 @@ export type PlayerEvent =
   | { type: "pause" }
   | { type: "resume" }
   | { type: "midpoint" }
-  | { type: "warn" };
+  | { type: "warn" }
+  | { type: "preview" };
 
 export type PlayerResult = {
   state: PlayerState;
@@ -120,6 +125,24 @@ export function guidedCurrentCue(block: GuidedBlock, stepIndex: number): string 
   if (block.kind === "interval") return block.rounds[stepIndex]?.cue ?? block.cue;
   if (block.kind === "sets") return spokenSetCue(block, block.sets[stepIndex]);
   return block.cue;
+}
+
+/** Short enough to say before the race start; long coach lines stay on screen. */
+export function guidedSpeakLabel(block: GuidedBlock, stepIndex: number): string {
+  if (block.kind === "interval") {
+    if (block.rounds.length > 1) {
+      const cue = block.rounds[stepIndex]?.cue ?? block.cue;
+      if (cue.length > 64) return `${block.title}, раунд ${stepIndex + 1}`;
+      return cue;
+    }
+    return block.title || block.cue;
+  }
+  if (block.kind === "sets") return spokenSetCue(block, block.sets[stepIndex]);
+  return block.title || block.cue;
+}
+
+export function guidedAnnounceHoldMs(text: string): number {
+  return Math.min(5500, Math.max(2000, 700 + text.length * 45));
 }
 
 export function guidedStepLabel(block: GuidedBlock, stepIndex: number): string {
@@ -168,10 +191,16 @@ export function guidedUpcomingCue(workout: Script, state: PlayerState): string |
   return guidedCurrentCue(next, 0);
 }
 
-export function guidedRestAnnouncement(workout: Script, restState: PlayerState): string {
-  const next = guidedUpcomingCue(workout, restState);
-  if (!next) return "Отдых";
-  return `Отдых. После отдыха: ${next}`;
+export function guidedUpcomingSpeakLabel(workout: Script, state: PlayerState): string | null {
+  if (state.phase !== "rest") return null;
+  const block = workout.blocks[state.blockIndex];
+  if (!block) return null;
+  if (state.stepIndex + 1 < guidedStepCount(block)) {
+    return guidedSpeakLabel(block, state.stepIndex + 1);
+  }
+  const next = workout.blocks[state.blockIndex + 1];
+  if (!next) return null;
+  return guidedSpeakLabel(next, 0);
 }
 
 export function guidedRemainingSec(state: PlayerState, now: number): number | null {
@@ -192,6 +221,7 @@ function doneState(): PlayerState {
     pausedRemainingMs: null,
     midpointFired: false,
     warningFired: false,
+    previewFired: false,
     resumePhase: null,
   };
 }
@@ -216,13 +246,21 @@ function beginIntervalWork(workout: Script, state: PlayerState, now: number): Pl
       pausedRemainingMs: null,
       midpointFired: false,
       warningFired: false,
+      previewFired: false,
       resumePhase: null,
     },
-    effect: { bell: "go", say: guidedCurrentCue(block, state.stepIndex) },
+    // Cue was spoken in announce/preview; race sample already carries the long beep.
+    effect: { bell: "go", say: null },
   };
 }
 
-function enterStep(workout: Script, blockIndex: number, stepIndex: number, now: number): PlayerResult {
+/** Race start (intervals) or race + work (sets/open). Voice already happened. */
+function beginArmed(
+  workout: Script,
+  blockIndex: number,
+  stepIndex: number,
+  now: number,
+): PlayerResult {
   const block = workout.blocks[blockIndex];
   if (!block) return finish();
   if (block.kind === "interval") {
@@ -235,6 +273,7 @@ function enterStep(workout: Script, blockIndex: number, stepIndex: number, now: 
         pausedRemainingMs: null,
         midpointFired: false,
         warningFired: false,
+        previewFired: false,
         resumePhase: null,
       },
       effect: { bell: "prep", say: null },
@@ -249,36 +288,65 @@ function enterStep(workout: Script, blockIndex: number, stepIndex: number, now: 
       pausedRemainingMs: null,
       midpointFired: false,
       warningFired: false,
+      previewFired: false,
       resumePhase: null,
     },
-    effect: { bell: "start", say: guidedCurrentCue(block, stepIndex) },
+    effect: { bell: "start", say: null },
+  };
+}
+
+function enterStep(
+  workout: Script,
+  blockIndex: number,
+  stepIndex: number,
+  now: number,
+  alreadyAnnounced = false,
+): PlayerResult {
+  const block = workout.blocks[blockIndex];
+  if (!block) return finish();
+  if (alreadyAnnounced) return beginArmed(workout, blockIndex, stepIndex, now);
+  const say = guidedSpeakLabel(block, stepIndex);
+  return {
+    state: {
+      blockIndex,
+      stepIndex,
+      phase: "announce",
+      endsAt: now + guidedAnnounceHoldMs(say),
+      pausedRemainingMs: null,
+      midpointFired: false,
+      warningFired: false,
+      previewFired: false,
+      resumePhase: null,
+    },
+    effect: { bell: null, say },
   };
 }
 
 function advanceAfterRest(workout: Script, state: PlayerState, now: number): PlayerResult {
   const block = workout.blocks[state.blockIndex];
+  const already = state.previewFired;
   if (block && state.stepIndex + 1 < guidedStepCount(block)) {
-    return enterStep(workout, state.blockIndex, state.stepIndex + 1, now);
+    return enterStep(workout, state.blockIndex, state.stepIndex + 1, now, already);
   }
-  return enterStep(workout, state.blockIndex + 1, 0, now);
+  return enterStep(workout, state.blockIndex + 1, 0, now, already);
 }
 
 function afterWork(workout: Script, state: PlayerState, now: number): PlayerResult {
   const block = workout.blocks[state.blockIndex];
   if (!block) return enterStep(workout, state.blockIndex + 1, 0, now);
   if (block.rest_sec > 0) {
-    const restState: PlayerState = {
-      ...state,
-      phase: "rest",
-      endsAt: now + block.rest_sec * 1000,
-      pausedRemainingMs: null,
-      midpointFired: false,
-      warningFired: false,
-      resumePhase: null,
-    };
     return {
-      state: restState,
-      effect: { bell: "end", say: guidedRestAnnouncement(workout, restState) },
+      state: {
+        ...state,
+        phase: "rest",
+        endsAt: now + block.rest_sec * 1000,
+        pausedRemainingMs: null,
+        midpointFired: false,
+        warningFired: false,
+        previewFired: false,
+        resumePhase: null,
+      },
+      effect: { bell: "end", say: "Отдых" },
     };
   }
   return advanceAfterRest(workout, state, now);
@@ -298,7 +366,12 @@ export function reduceGuidedPlayer(
   if (state.phase === "done") return unchanged(state);
 
   if (event.type === "pause") {
-    if (state.phase !== "work" && state.phase !== "rest" && state.phase !== "ready") {
+    if (
+      state.phase !== "work" &&
+      state.phase !== "rest" &&
+      state.phase !== "ready" &&
+      state.phase !== "announce"
+    ) {
       return unchanged(state);
     }
     return {
@@ -348,6 +421,28 @@ export function reduceGuidedPlayer(
       state: { ...state, warningFired: true },
       effect: { bell: "warn", say: "Десять секунд" },
     };
+  }
+
+  if (event.type === "preview") {
+    const block = workout.blocks[state.blockIndex];
+    if (state.phase !== "rest" || state.previewFired || state.endsAt == null) return unchanged(state);
+    if (!block || block.rest_sec <= 5) return unchanged(state);
+    const left = state.endsAt - now;
+    if (left > GUIDED_REST_PREVIEW_MS || left < 400) return unchanged(state);
+    const say = guidedUpcomingSpeakLabel(workout, state);
+    if (!say) return unchanged(state);
+    return {
+      state: { ...state, previewFired: true },
+      effect: { bell: null, say },
+    };
+  }
+
+  if (state.phase === "announce") {
+    if (event.type === "expire" && (state.endsAt == null || now < state.endsAt)) return unchanged(state);
+    if (event.type === "expire" || event.type === "complete") {
+      return beginArmed(workout, state.blockIndex, state.stepIndex, now);
+    }
+    return unchanged(state);
   }
 
   if (state.phase === "ready") {

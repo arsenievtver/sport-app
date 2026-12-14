@@ -89,7 +89,6 @@ function audioCtor(): typeof AudioContext | null {
 const RACE_START_SRC = "/sounds/race-start-beeps.mp3";
 /** File: three beeps at 0/1/2s, long start from 3.0s — same as GUIDED_PREP_MS. */
 const RACE_START_DURATION_MS = 4050;
-const RACE_START_CUE_AFTER_GO_MS = 1100;
 
 let raceStartEl: HTMLAudioElement | null = null;
 
@@ -115,12 +114,14 @@ function stopRaceStart(): void {
   }
 }
 
-/** Unlock Web Audio + the race-start file inside the Начать tap. */
+/**
+ * Unlock audio only inside the Начать tap. Do not touch the session on app open —
+ * that is what kills Yandex Music while the workout is still on the plan screen.
+ */
 function primeGuidedAudio(): void {
   const Ctor = audioCtor();
   if (Ctor) {
     if (!sharedAudio) sharedAudio = new Ctor();
-    claimGuidedMix();
     void sharedAudio.resume();
   }
   window.speechSynthesis?.getVoices();
@@ -192,6 +193,7 @@ function playGoSynth(at = 0): void {
 
 /** True when the race-start sample is playing (covers prep + go). */
 function playRaceStart(): boolean {
+  window.speechSynthesis?.cancel();
   const el = raceStartAudio();
   if (!el) return false;
   try {
@@ -272,19 +274,13 @@ function playEffect(effect: PlayerEffect): void {
     return;
   }
   const delay =
-    effect.bell === "go"
-      ? RACE_START_CUE_AFTER_GO_MS
-      : effect.bell === "start"
-        ? usedRace
-          ? 3000 + RACE_START_CUE_AFTER_GO_MS
-          : 980
-        : effect.bell === "end"
-          ? 280
-          : effect.bell === "warn"
-            ? 360
-            : effect.bell === "finish"
-              ? 520
-              : 40;
+    effect.bell === "end"
+      ? 280
+      : effect.bell === "warn"
+        ? 360
+        : effect.bell === "finish"
+          ? 520
+          : 40;
   speak(effect.say, delay);
 }
 
@@ -381,6 +377,19 @@ export function GuidedWorkoutPlayer({ workout, plan = null, onClose }: GuidedWor
           return;
         }
       }
+      if (
+        current.phase === "rest" &&
+        !current.previewFired &&
+        current.endsAt != null &&
+        block &&
+        block.rest_sec > 5
+      ) {
+        const left = current.endsAt - tick;
+        if (left <= 5_000 && left > 400) {
+          apply({ type: "preview" });
+          return;
+        }
+      }
       if (current.endsAt != null && tick >= current.endsAt) apply({ type: "expire" });
     }, 200);
     return () => window.clearInterval(id);
@@ -403,9 +412,9 @@ export function GuidedWorkoutPlayer({ workout, plan = null, onClose }: GuidedWor
           <p className="guided-player__plan text-secondary">{planLoadLine(plan)}</p>
         ) : null}
         <p className="guided-plan__lead text-secondary">
-          Стартовый сигнал как перед забегом: три коротких — приготовься, протяжный — начало
-          раунда. За десять секунд до конца отдыха ещё один сигнал. Экран лучше не гасить: таймер
-          идёт, пока тренировка открыта.
+          Сначала голос говорит, что делать, потом стартовый сигнал как перед забегом. За десять
+          секунд до конца отдыха — сигнал, за пять — название следующего. Экран лучше не гасить:
+          таймер идёт, пока тренировка открыта.
         </p>
         <ol className="guided-plan__list">
           {workout.blocks.map((block, index) => (
@@ -458,16 +467,20 @@ export function GuidedWorkoutPlayer({ workout, plan = null, onClose }: GuidedWor
     remaining == null &&
     (player.phase === "work" || player.resumePhase === "work");
   const cue = guidedCurrentCue(block, player.stepIndex);
+  const announcing =
+    player.phase === "announce" || (player.phase === "paused" && player.resumePhase === "announce");
   const preparing =
     player.phase === "ready" || (player.phase === "paused" && player.resumePhase === "ready");
   const phaseLabel =
     player.phase === "paused"
       ? "Пауза"
-      : player.phase === "ready"
-        ? "Приготовьтесь"
-        : player.phase === "rest"
-          ? "Отдых"
-          : guidedStepLabel(block, player.stepIndex);
+      : player.phase === "announce"
+        ? "Дальше"
+        : player.phase === "ready"
+          ? "Приготовьтесь"
+          : player.phase === "rest"
+            ? "Отдых"
+            : guidedStepLabel(block, player.stepIndex);
 
   const primary =
     player.phase === "paused"
@@ -493,7 +506,7 @@ export function GuidedWorkoutPlayer({ workout, plan = null, onClose }: GuidedWor
         {workout.blocks.length > 1 ? ` · блок ${player.blockIndex + 1} из ${workout.blocks.length}` : ""}
       </p>
       <h2 className="guided-player__title">{block.title}</h2>
-      {preparing ? (
+      {announcing || preparing ? (
         <p className="guided-player__cue guided-player__cue--lead">{cue}</p>
       ) : showSet && set ? (
         <>
@@ -507,7 +520,12 @@ export function GuidedWorkoutPlayer({ workout, plan = null, onClose }: GuidedWor
       ) : (
         <p className="guided-player__cue">{cue}</p>
       )}
-      {!preparing && !showSet && remaining != null && player.phase !== "rest" && cue !== block.title ? (
+      {!announcing &&
+      !preparing &&
+      !showSet &&
+      remaining != null &&
+      player.phase !== "rest" &&
+      cue !== block.title ? (
         <p className="guided-player__cue" aria-live="polite">
           {cue}
         </p>
@@ -524,7 +542,10 @@ export function GuidedWorkoutPlayer({ workout, plan = null, onClose }: GuidedWor
             {primary.label}
           </button>
         ) : null}
-        {player.phase === "work" || player.phase === "rest" || player.phase === "ready" ? (
+        {player.phase === "work" ||
+        player.phase === "rest" ||
+        player.phase === "ready" ||
+        player.phase === "announce" ? (
           <button
             type="button"
             className="btn btn-outline btn-outline--primary btn--block"
