@@ -40,6 +40,7 @@ from app.schemas.athlete_plan import (
     AthleteWorkoutWeeklyDynamicsResponse,
 )
 from app.schemas.athlete_streak import AthleteStreakResponse
+from app.schemas.guided_workout import GuidedWorkoutResponse
 from app.schemas.auth import UserResponse
 from app.schemas.push import (
     PushSubscriptionCreateRequest,
@@ -53,6 +54,7 @@ from app.services.athlete import AthleteService
 from app.services.athlete_weight import AthleteWeightService
 from app.services.athlete_meals import AthleteMealsService
 from app.services.athlete_plan import AthletePlanService
+from app.services.guided_workout import GuidedWorkoutService
 from app.services.auth import user_to_response
 from app.services.media import prepare_meal_photo, save_avatar
 from app.services.push import PushService
@@ -392,6 +394,20 @@ async def get_workout_streak(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Требуется профиль атлета")
 
     return await AthletePlanService(db).get_streak(user.athlete_profile)
+
+
+@router.get(
+    "/guided-workouts",
+    response_model=list[GuidedWorkoutResponse],
+    response_model_exclude_none=True,
+)
+async def list_guided_workouts(
+    user: AthleteUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> list[GuidedWorkoutResponse]:
+    if user.athlete_profile is None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Требуется профиль атлета")
+    return await GuidedWorkoutService(db).list_for_athlete(user.athlete_profile.id)
 
 
 @router.get("/push/vapid-public-key", response_model=VapidPublicKeyResponse)

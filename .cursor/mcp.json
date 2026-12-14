@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "sport-app": {
+      "command": "/Users/alekseiarsenev/sport-app/scripts/guided-workout-mcp.sh"
+    }
+  }
+}

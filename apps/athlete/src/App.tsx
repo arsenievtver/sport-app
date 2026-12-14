@@ -5,6 +5,7 @@ import {
   readPendingInviteCode,
   ROLE_LABELS,
   SESSION_HISTORY_DAYS,
+  type GuidedWorkout,
 } from "@sport-app/shared";
 import {
   AppShell,
@@ -41,6 +42,7 @@ import { AthleteLastSessionPanel } from "./components/AthleteLastSessionPanel";
 import { AthleteAddWorkoutModal } from "./components/AthleteAddWorkoutModal";
 import { AthleteHallOfFamePanel } from "./components/AthleteHallOfFamePanel";
 import { AthleteStreakPanel } from "./components/AthleteStreakPanel";
+import { GuidedWorkoutPlayer } from "./components/GuidedWorkoutPlayer";
 import "./components/whoop.css";
 
 type AthleteTab = "home" | "data" | "settings";
@@ -67,6 +69,7 @@ export default function App() {
     return whoop ? "data" : "home";
   });
   const [addWorkoutOpen, setAddWorkoutOpen] = useState(false);
+  const [guidedWorkout, setGuidedWorkout] = useState<GuidedWorkout | null>(null);
   const [homeOverlay, setHomeOverlay] = useState<HomeOverlay>(null);
   const [settingsView, setSettingsView] = useState<AthleteSettingsView>("settings");
   const [weekProgressRefreshKey, setWeekProgressRefreshKey] = useState(0);
@@ -147,23 +150,27 @@ export default function App() {
 
     const titleEntry = TAB_TITLES[tab];
     const title =
-      tab === "home" && homeOverlay
-        ? HOME_OVERLAY_TITLES[homeOverlay]
-        : tab === "settings" && settingsView === "my-plan"
-          ? "Мой план"
-          : typeof titleEntry === "function"
-            ? titleEntry(displayName)
-            : titleEntry;
+      tab === "home" && guidedWorkout
+        ? guidedWorkout.title
+        : tab === "home" && homeOverlay
+          ? HOME_OVERLAY_TITLES[homeOverlay]
+          : tab === "settings" && settingsView === "my-plan"
+            ? "Мой план"
+            : typeof titleEntry === "function"
+              ? titleEntry(displayName)
+              : titleEntry;
     const shellSubtitle =
-      tab === "home" && homeOverlay === "workouts"
+      tab === "home" && homeOverlay === "workouts" && !guidedWorkout
         ? `*последние ${SESSION_HISTORY_DAYS} дн`
         : undefined;
     const onShellBack =
-      tab === "home" && homeOverlay
-        ? () => setHomeOverlay(null)
-        : tab === "settings" && settingsView === "my-plan"
-          ? () => setSettingsView("settings")
-          : undefined;
+      tab === "home" && guidedWorkout
+        ? () => setGuidedWorkout(null)
+        : tab === "home" && homeOverlay
+          ? () => setHomeOverlay(null)
+          : tab === "settings" && settingsView === "my-plan"
+            ? () => setSettingsView("settings")
+            : undefined;
 
     content = (
       <>
@@ -174,11 +181,13 @@ export default function App() {
           subtitle={shellSubtitle}
           onBack={onShellBack}
           contentKey={
-            homeOverlay
-              ? `home-${homeOverlay}`
-              : tab === "settings"
-                ? `settings-${settingsView}`
-                : tab
+            guidedWorkout
+              ? `home-guided-${guidedWorkout.id}`
+              : homeOverlay
+                ? `home-${homeOverlay}`
+                : tab === "settings"
+                  ? `settings-${settingsView}`
+                  : tab
           }
           headerEnd={
             <WorkoutsCompletedBadge count={sessionsCompleted} animate={!sessionsStatsLoading} />
@@ -192,6 +201,9 @@ export default function App() {
                 const next = id as AthleteTab;
                 if (next === "home") {
                   setHomeOverlay(null);
+                  setGuidedWorkout(null);
+                } else {
+                  setGuidedWorkout(null);
                 }
                 if (next !== "settings") {
                   setSettingsView("settings");
@@ -214,7 +226,14 @@ export default function App() {
             ) : homeOverlay === "nutrition" ? (
               <AthleteNutritionPanel />
             ) : homeOverlay === "workouts" ? (
-              <AthleteWorkoutsPanel refreshKey={sessionsCompleted} />
+              guidedWorkout ? (
+                <GuidedWorkoutPlayer workout={guidedWorkout} onClose={() => setGuidedWorkout(null)} />
+              ) : (
+                <AthleteWorkoutsPanel
+                  refreshKey={sessionsCompleted}
+                  onStartGuided={setGuidedWorkout}
+                />
+              )
             ) : homeOverlay === "assistant" ? (
               <AthleteChatPanel />
             ) : (

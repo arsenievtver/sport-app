@@ -1,17 +1,20 @@
 import { useCallback, useEffect, useState } from "react";
-import { fetchAthleteSessionHistory } from "@sport-app/api-client";
+import { fetchAthleteGuidedWorkouts, fetchAthleteSessionHistory } from "@sport-app/api-client";
 import {
   formatAthleteLastSessionDate,
   formatCaloriesKcal,
   getActivityEffortLabel,
+  guidedWorkoutPreview,
   SESSION_HISTORY_DAYS,
   type AthleteSessionHistoryItem,
+  type GuidedWorkout,
 } from "@sport-app/shared";
 import { useLiveDataRefresh } from "../hooks/useLiveDataRefresh";
 import "./athlete-plan.css";
 
 interface AthleteWorkoutsPanelProps {
   refreshKey?: string | number;
+  onStartGuided: (workout: GuidedWorkout) => void;
 }
 
 function formatWeightKg(value: number | null | undefined): string {
@@ -64,8 +67,10 @@ function WorkoutHistoryCard({ item }: { item: AthleteSessionHistoryItem }) {
   );
 }
 
-export function AthleteWorkoutsPanel({ refreshKey }: AthleteWorkoutsPanelProps) {
+export function AthleteWorkoutsPanel({ refreshKey, onStartGuided }: AthleteWorkoutsPanelProps) {
   const [items, setItems] = useState<AthleteSessionHistoryItem[]>([]);
+  const [guided, setGuided] = useState<GuidedWorkout[]>([]);
+  const [guidedError, setGuidedError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -81,6 +86,13 @@ export function AthleteWorkoutsPanel({ refreshKey }: AthleteWorkoutsPanelProps) 
       if (!options?.silent) {
         setError(err instanceof Error ? err.message : "Не удалось загрузить историю");
       }
+    }
+    try {
+      const scripts = await fetchAthleteGuidedWorkouts();
+      setGuided(scripts);
+      setGuidedError(null);
+    } catch (err) {
+      setGuidedError(err instanceof Error ? err.message : "Не удалось загрузить тренировки");
     } finally {
       if (!options?.silent) {
         setLoading(false);
@@ -98,6 +110,29 @@ export function AthleteWorkoutsPanel({ refreshKey }: AthleteWorkoutsPanelProps) 
 
   return (
     <div className="athlete-overlay-screen">
+      {guidedError ? <p className="auth-error">{guidedError}</p> : null}
+      {guided.length > 0 ? (
+        <section className="guided-workouts">
+          <h2 className="guided-workouts__title">От тренера</h2>
+          <ul className="athlete-workouts__list">
+            {guided.map((workout) => (
+              <li key={workout.id}>
+                <button
+                  type="button"
+                  className="athlete-workouts__item glass glass--panel guided-workout-card"
+                  onClick={() => onStartGuided(workout)}
+                >
+                  <span className="athlete-workouts__item-title">{workout.title}</span>
+                  <span className="athlete-workouts__item-summary text-secondary">
+                    {guidedWorkoutPreview(workout.blocks)}
+                  </span>
+                  <span className="guided-workout-card__go">Начать</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
       {loading ? (
         <p className="text-muted">Загрузка…</p>
       ) : error ? (
@@ -114,11 +149,14 @@ export function AthleteWorkoutsPanel({ refreshKey }: AthleteWorkoutsPanelProps) 
           </div>
         </section>
       ) : (
-        <ul className="athlete-workouts__list">
-          {items.map((item) => (
-            <WorkoutHistoryCard key={item.id} item={item} />
-          ))}
-        </ul>
+        <>
+          {guided.length > 0 ? <h2 className="guided-workouts__title">История</h2> : null}
+          <ul className="athlete-workouts__list">
+            {items.map((item) => (
+              <WorkoutHistoryCard key={item.id} item={item} />
+            ))}
+          </ul>
+        </>
       )}
     </div>
   );

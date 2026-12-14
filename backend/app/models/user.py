@@ -102,6 +102,9 @@ class AthleteProfile(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     onboarding_completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     recent_activity_type_ids: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
     plan_workouts_per_week: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
+    # Streak plan timeline: [{from: ISO Monday, workouts_per_week: N}, ...].
+    # Past weeks keep the target that was active then; new plan applies from its from-date.
+    plan_workouts_history: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
     daily_baseline_calories_kcal: Mapped[float | None] = mapped_column(Float)
     daily_baseline_activity_min: Mapped[int] = mapped_column(Integer, default=30, nullable=False)
     plan_activity_tier: Mapped[PlanActivityTier] = mapped_column(

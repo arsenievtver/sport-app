@@ -22,6 +22,7 @@ import type {
   UserResponse,
   VapidPublicKeyResponse,
   AthleteStreak,
+  GuidedWorkout,
 } from "@sport-app/shared";
 import { SESSION_HISTORY_DAYS, WORKOUT_WEEKLY_CHART_WEEKS } from "@sport-app/shared";
 
@@ -153,6 +154,11 @@ export async function updateAthletePlan(payload: AthletePlanUpdatePayload): Prom
 export async function fetchAthleteWeekProgress(): Promise<AthleteWeekProgress> {
   const res = await authenticatedFetchOk("/athlete/plan/week-progress");
   return res.json() as Promise<AthleteWeekProgress>;
+}
+
+export async function fetchAthleteGuidedWorkouts(): Promise<GuidedWorkout[]> {
+  const res = await authenticatedFetchOk("/athlete/guided-workouts");
+  return res.json() as Promise<GuidedWorkout[]>;
 }
 
 export async function fetchAthleteStreak(): Promise<AthleteStreak> {

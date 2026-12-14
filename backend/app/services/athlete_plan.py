@@ -33,6 +33,9 @@ from app.services.workout_streak import (
     compute_medal_progress_percent,
     medal_stack_count,
     next_medal_threshold,
+    record_plan_change,
+    resolve_plan_for_week,
+    sum_streak_workout_credit,
 )
 
 
@@ -138,7 +141,18 @@ class AthletePlanService:
         data: AthletePlanUpdateRequest,
     ) -> AthletePlanResponse:
         if data.workouts_per_week is not None:
-            profile.plan_workouts_per_week = data.workouts_per_week
+            previous = max(1, profile.plan_workouts_per_week)
+            new = max(1, data.workouts_per_week)
+            if new != previous:
+                today = _athlete_today(profile)
+                current_monday, _ = _week_bounds(today)
+                profile.plan_workouts_history = record_plan_change(
+                    profile.plan_workouts_history,
+                    previous_workouts_per_week=previous,
+                    new_workouts_per_week=new,
+                    effective_week_start=current_monday,
+                )
+            profile.plan_workouts_per_week = new
         if data.activity_tier is not None:
             profile.plan_activity_tier = data.activity_tier
         await self.db.flush()
@@ -199,6 +213,7 @@ class AthletePlanService:
         today = _athlete_today(profile)
         current_monday, _ = _week_bounds(today)
         target = max(1, profile.plan_workouts_per_week)
+        plan_history = profile.plan_workouts_history or []
         oldest_monday = current_monday - timedelta(weeks=STREAK_HISTORY_WEEKS - 1)
 
         # Streak medals count only coach-confirmed sessions (ledger debit with link_id).
@@ -220,19 +235,24 @@ class AthletePlanService:
             week_start, _ = _week_bounds(entry.entry_date)
             workouts_by_week[week_start] = workouts_by_week.get(week_start, 0) + entry.sessions_count
 
-        weeks_asc: list[tuple[date, int]] = []
+        weeks_asc: list[tuple[date, int, int]] = []
         for index in range(STREAK_HISTORY_WEEKS):
             week_start = oldest_monday + timedelta(weeks=index)
-            weeks_asc.append((week_start, workouts_by_week.get(week_start, 0)))
+            week_target = resolve_plan_for_week(
+                plan_history,
+                week_start,
+                fallback=target,
+            )
+            weeks_asc.append(
+                (week_start, workouts_by_week.get(week_start, 0), week_target)
+            )
 
         current_streak = compute_current_streak_weeks(
             weeks_asc,
-            target=target,
             current_week_start=current_monday,
         )
         computed_best = compute_best_streak_weeks(
             weeks_asc,
-            target=target,
             current_week_start=current_monday,
         )
         best_streak = max(computed_best, current_streak)
@@ -241,13 +261,22 @@ class AthletePlanService:
             await self.db.flush()
 
         current_week_workouts = workouts_by_week.get(current_monday, 0)
-        current_week_met = current_week_workouts >= target
+        current_week_target = resolve_plan_for_week(
+            plan_history,
+            current_monday,
+            fallback=target,
+        )
+        current_week_met = current_week_workouts >= current_week_target
         next_threshold = next_medal_threshold(current_streak)
         progress_weeks = min(current_streak, next_threshold)
-        progress_percent = compute_medal_progress_percent(
+        workouts_done = sum_streak_workout_credit(
+            weeks_asc,
             current_streak_weeks=current_streak,
-            current_week_workouts=current_week_workouts,
+            current_week_start=current_monday,
             current_week_met=current_week_met,
+        )
+        progress_percent = compute_medal_progress_percent(
+            workouts_done=workouts_done,
             next_threshold_weeks=next_threshold,
             workouts_per_week=target,
         )
