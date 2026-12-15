@@ -99,12 +99,17 @@ const bag = play([interval], [
 assert(bag.trace[0]?.phase === "announce" && bag.trace[0].say === "Боковые" && bag.trace[0].bell == null, "start speaks first");
 assert(bag.trace[1]?.phase === "ready" && bag.trace[1].bell === "prep" && bag.trace[1].say == null, "then race start");
 assert(bag.trace[2]?.phase === "work" && bag.trace[2].say == null && bag.trace[2].bell === "go", "long beep starts work without re-saying");
-assert(bag.trace[3]?.phase === "rest" && bag.trace[3].say === "Отдых" && bag.trace[3].bell === "end", "round end is just rest");
+assert(
+  bag.trace[3]?.phase === "rest" &&
+    bag.trace[3].say === "Отдых. После отдыха: Вольный" &&
+    bag.trace[3].bell === "end",
+  "round end names the next round",
+);
 assert(bag.trace[4]?.phase === "announce" && bag.trace[4].say === "Вольный", "short rest has no preview — announce after");
 assert(bag.trace[5]?.phase === "ready" && bag.trace[5].step === 1, "next round preps after announce");
 assert(bag.trace[6]?.phase === "work" && bag.trace[6].say == null, "work starts silent after race");
 assert(bag.trace[7]?.say === "Дальняя рука" && bag.trace[7].bell == null, "midpoint is speech without a bell");
-assert(bag.trace[8]?.phase === "rest" && bag.trace[8].say === "Отдых", "last rest");
+assert(bag.trace[8]?.phase === "rest" && bag.trace[8].say === "Отдых", "last rest has no next exercise");
 assert(bag.trace[9]?.phase === "done" && bag.trace[9].say === "Конец" && bag.trace[9].bell === "finish", "last rest ends the session");
 
 const startedEarly = startGuidedPlayer({ blocks: [interval] }, NOW).state;
@@ -148,7 +153,11 @@ const strength = play([sets, open], [
 ]);
 assert(strength.trace[0]?.phase === "announce" && strength.trace[0].say === set1Say, "set cue spoken first");
 assert(strength.trace[1]?.phase === "work" && strength.trace[1].bell === "start" && strength.trace[1].say == null, "race after announce");
-assert(strength.trace[2]?.phase === "rest" && strength.trace[2].say === "Отдых", "finished set starts rest");
+assert(
+  strength.trace[2]?.phase === "rest" &&
+    strength.trace[2].say === `Отдых. После отдыха: ${set2Say}`,
+  "finished set starts rest and names the next set",
+);
 assert(strength.trace[3]?.phase === "announce" && strength.trace[3].say === set2Say, "next set announced after short rest");
 assert(strength.trace[4]?.phase === "work" && strength.trace[4].bell === "start", "race for second set");
 assert(strength.trace[5]?.phase === "rest", "last set still rests");

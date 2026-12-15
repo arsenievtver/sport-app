@@ -203,6 +203,12 @@ export function guidedUpcomingSpeakLabel(workout: Script, state: PlayerState): s
   return guidedSpeakLabel(next, 0);
 }
 
+export function guidedRestAnnouncement(workout: Script, restState: PlayerState): string {
+  const next = guidedUpcomingSpeakLabel(workout, restState);
+  if (!next) return "Отдых";
+  return `Отдых. После отдыха: ${next}`;
+}
+
 export function guidedRemainingSec(state: PlayerState, now: number): number | null {
   if (state.phase === "paused") {
     if (state.pausedRemainingMs == null) return null;
@@ -335,18 +341,19 @@ function afterWork(workout: Script, state: PlayerState, now: number): PlayerResu
   const block = workout.blocks[state.blockIndex];
   if (!block) return enterStep(workout, state.blockIndex + 1, 0, now);
   if (block.rest_sec > 0) {
+    const restState: PlayerState = {
+      ...state,
+      phase: "rest",
+      endsAt: now + block.rest_sec * 1000,
+      pausedRemainingMs: null,
+      midpointFired: false,
+      warningFired: false,
+      previewFired: false,
+      resumePhase: null,
+    };
     return {
-      state: {
-        ...state,
-        phase: "rest",
-        endsAt: now + block.rest_sec * 1000,
-        pausedRemainingMs: null,
-        midpointFired: false,
-        warningFired: false,
-        previewFired: false,
-        resumePhase: null,
-      },
-      effect: { bell: "end", say: "Отдых" },
+      state: restState,
+      effect: { bell: "end", say: guidedRestAnnouncement(workout, restState) },
     };
   }
   return advanceAfterRest(workout, state, now);
