@@ -1,9 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { completeAthleteScheduleSlot } from "@sport-app/api-client";
 import {
+  ACTIVITY_EFFORT_DEFAULT,
+  ACTIVITY_EFFORT_MAX,
+  ACTIVITY_EFFORT_MIN,
+  clampActivityEffort,
   describeGuidedBlock,
   formatGuidedClock,
   formatGuidedLoadKg,
   formatPlannedSessionLoad,
+  getActivityEffortLabel,
+  GUIDED_PLAN_CREDIT_FRACTION,
   guidedCurrentCue,
   guidedRemainingSec,
   guidedStepLabel,
@@ -24,13 +31,23 @@ export interface GuidedPlanSummary {
   durationMin: number;
   metValue: number | null;
   caloriesKcal: number | null;
+  activityTypeId: string | null;
+  occurrenceDate: string | null;
+  startTime: string | null;
 }
 
 interface GuidedWorkoutPlayerProps {
   workout: GuidedWorkout;
   plan?: GuidedPlanSummary | null;
   onClose: () => void;
+  onPlanLogged?: (sessionsBalance: number) => void;
 }
+
+type WrapUp =
+  | { kind: "plain" }
+  | { kind: "short" }
+  | { kind: "log" }
+  | { kind: "saved"; activityName: string };
 
 let sharedAudio: AudioContext | null = null;
 let mixReleaseTimer = 0;
@@ -297,11 +314,49 @@ function currentSet(block: GuidedBlock, stepIndex: number): GuidedSet | null {
   return block.sets[stepIndex] ?? null;
 }
 
-export function GuidedWorkoutPlayer({ workout, plan = null, onClose }: GuidedWorkoutPlayerProps) {
+export function GuidedWorkoutPlayer({
+  workout,
+  plan = null,
+  onClose,
+  onPlanLogged,
+}: GuidedWorkoutPlayerProps) {
   const [started, setStarted] = useState(false);
   const [player, setPlayer] = useState<PlayerState | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  const [wrapUp, setWrapUp] = useState<WrapUp | null>(null);
+  const [effort, setEffort] = useState(ACTIVITY_EFFORT_DEFAULT);
+  const [logBusy, setLogBusy] = useState(false);
+  const [logError, setLogError] = useState<string | null>(null);
   const stateRef = useRef<PlayerState | null>(null);
+  const elapsedRef = useRef({ accumulated: 0, segmentStart: null as number | null, paused: false });
+
+  function elapsedMsNow(): number {
+    const stamp = elapsedRef.current;
+    let total = stamp.accumulated;
+    if (stamp.segmentStart != null && !stamp.paused) total += Date.now() - stamp.segmentStart;
+    return total;
+  }
+
+  function openWrapUp(): void {
+    if (wrapUp) return;
+    window.speechSynthesis?.cancel();
+    stopRaceStart();
+    const canLog =
+      plan != null &&
+      Boolean(plan.activityTypeId) &&
+      Boolean(plan.occurrenceDate) &&
+      Boolean(plan.startTime);
+    if (!canLog || !plan) {
+      setWrapUp({ kind: "plain" });
+      return;
+    }
+    const needMs = plan.durationMin * 60_000 * GUIDED_PLAN_CREDIT_FRACTION;
+    if (elapsedMsNow() < needMs) {
+      setWrapUp({ kind: "short" });
+      return;
+    }
+    setWrapUp({ kind: "log" });
+  }
 
   useEffect(() => {
     return () => {
@@ -335,6 +390,18 @@ export function GuidedWorkoutPlayer({ workout, plan = null, onClose }: GuidedWor
       if (!current) return;
       const result = reduceGuidedPlayer(workout, current, event, Date.now());
       if (result.state === current) return;
+      if (event.type === "pause" && result.state.phase === "paused") {
+        const stamp = elapsedRef.current;
+        if (stamp.segmentStart != null && !stamp.paused) {
+          stamp.accumulated += Date.now() - stamp.segmentStart;
+          stamp.segmentStart = null;
+          stamp.paused = true;
+        }
+      }
+      if (event.type === "resume" && result.state.phase !== "paused") {
+        elapsedRef.current.segmentStart = Date.now();
+        elapsedRef.current.paused = false;
+      }
       stateRef.current = result.state;
       setPlayer(result.state);
       playEffect(result.effect);
@@ -343,7 +410,7 @@ export function GuidedWorkoutPlayer({ workout, plan = null, onClose }: GuidedWor
   );
 
   useEffect(() => {
-    if (!started) return;
+    if (!started || wrapUp) return;
     const id = window.setInterval(() => {
       const tick = Date.now();
       setNow(tick);
@@ -393,16 +460,44 @@ export function GuidedWorkoutPlayer({ workout, plan = null, onClose }: GuidedWor
       if (current.endsAt != null && tick >= current.endsAt) apply({ type: "expire" });
     }, 200);
     return () => window.clearInterval(id);
-  }, [apply, started, workout]);
+  }, [apply, started, workout, wrapUp]);
+
+  useEffect(() => {
+    if (player?.phase === "done" && !wrapUp) openWrapUp();
+  }, [player?.phase, wrapUp]);
 
   function begin() {
     primeGuidedAudio();
+    elapsedRef.current = { accumulated: 0, segmentStart: Date.now(), paused: false };
+    setWrapUp(null);
+    setLogError(null);
+    setEffort(ACTIVITY_EFFORT_DEFAULT);
     const result = startGuidedPlayer(workout, Date.now());
     stateRef.current = result.state;
     setPlayer(result.state);
     setStarted(true);
     setNow(Date.now());
     playEffect(result.effect);
+  }
+
+  async function savePlanSlot(): Promise<void> {
+    if (!plan?.activityTypeId || !plan.occurrenceDate || !plan.startTime) return;
+    setLogBusy(true);
+    setLogError(null);
+    try {
+      const result = await completeAthleteScheduleSlot({
+        occurrence_date: plan.occurrenceDate,
+        start_time: plan.startTime,
+        activity_type_id: plan.activityTypeId,
+        effort: clampActivityEffort(effort),
+      });
+      onPlanLogged?.(result.sessions_balance);
+      setWrapUp({ kind: "saved", activityName: result.activity_name });
+    } catch (error) {
+      setLogError(error instanceof Error ? error.message : "Не удалось записать тренировку");
+    } finally {
+      setLogBusy(false);
+    }
   }
 
   if (!started || !player) {
@@ -437,21 +532,74 @@ export function GuidedWorkoutPlayer({ workout, plan = null, onClose }: GuidedWor
     );
   }
 
-  if (player.phase === "done") {
+  if (wrapUp || player.phase === "done") {
+    const shortNotice =
+      "Приложение не может учитывать эту тренировку, так как Вы потратили меньше запланированного времени.";
     return (
       <div className="guided-plan">
-        <h2 className="guided-player__title">Готово</h2>
-        {plan && planLoadLine(plan) ? (
+        <h2 className="guided-player__title">
+          {wrapUp?.kind === "saved" ? "Записано" : wrapUp?.kind === "log" ? "Как прошло?" : "Готово"}
+        </h2>
+        {plan && planLoadLine(plan) && wrapUp?.kind !== "saved" ? (
           <p className="guided-player__plan text-secondary">{planLoadLine(plan)}</p>
         ) : null}
-        <p className="guided-plan__lead text-secondary">
-          {plan
-            ? `Калории и MET считаются по виду «${plan.activityName}», как в плане. В неделю они попадут, когда тренер отметит занятие.`
-            : "Тренировка закрыта. В зачёт недели этот прогон не записывается."}
-        </p>
-        <button type="button" className="btn btn-solid btn-solid--primary btn--block" onClick={onClose}>
-          {plan ? "На главную" : "К списку"}
-        </button>
+        {wrapUp?.kind === "short" ? (
+          <p className="guided-plan__lead text-secondary">{shortNotice}</p>
+        ) : null}
+        {wrapUp?.kind === "plain" ? (
+          <p className="guided-plan__lead text-secondary">
+            Тренировка закрыта. В зачёт недели этот прогон не записывается.
+          </p>
+        ) : null}
+        {wrapUp?.kind === "saved" ? (
+          <p className="guided-plan__lead text-secondary">
+            «{wrapUp.activityName}» учтена в плане и в неделе.
+          </p>
+        ) : null}
+        {wrapUp?.kind === "log" ? (
+          <>
+            <p className="guided-plan__lead text-secondary">
+              Отметь усилие — тренировка попадёт в журнал как занятие из плана.
+            </p>
+            <div className="athlete-add-workout__field">
+              <div className="athlete-add-workout__effort-header">
+                <span className="athlete-add-workout__label text-secondary">Усилие</span>
+                <span className="athlete-add-workout__effort-value">{getActivityEffortLabel(effort)}</span>
+              </div>
+              <input
+                type="range"
+                className="athlete-add-workout__effort-input"
+                min={ACTIVITY_EFFORT_MIN}
+                max={ACTIVITY_EFFORT_MAX}
+                step={1}
+                value={effort}
+                disabled={logBusy}
+                aria-label="Усилие тренировки"
+                onChange={(event) => setEffort(clampActivityEffort(Number(event.target.value)))}
+              />
+              <div className="athlete-add-workout__effort-scale">
+                <span>Легко</span>
+                <span>Максимум</span>
+              </div>
+            </div>
+            {logError ? <p className="athlete-add-workout__error">{logError}</p> : null}
+            <button
+              type="button"
+              className="btn btn-solid btn-solid--primary btn--block"
+              disabled={logBusy}
+              onClick={() => void savePlanSlot()}
+            >
+              {logBusy ? "Записываю…" : "Записать тренировку"}
+            </button>
+            <button type="button" className="btn btn-outline btn-outline--muted btn--block" onClick={onClose} disabled={logBusy}>
+              Не записывать
+            </button>
+          </>
+        ) : (
+          <button type="button" className="btn btn-solid btn-solid--primary btn--block" onClick={onClose}>
+            {plan ? "На главную" : "К списку"}
+          </button>
+        )}
       </div>
     );
   }
@@ -559,7 +707,7 @@ export function GuidedWorkoutPlayer({ workout, plan = null, onClose }: GuidedWor
             {skipRound.label}
           </button>
         ) : null}
-        <button type="button" className="btn btn-outline btn-outline--muted btn--block" onClick={onClose}>
+        <button type="button" className="btn btn-outline btn-outline--muted btn--block" onClick={openWrapUp}>
           Закончить
         </button>
       </div>

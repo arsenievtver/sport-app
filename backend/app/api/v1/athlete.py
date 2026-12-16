@@ -48,7 +48,11 @@ from app.schemas.push import (
     PushSubscriptionStatusResponse,
     VapidPublicKeyResponse,
 )
-from app.schemas.schedule import AthleteUpcomingSessionResponse
+from app.schemas.schedule import (
+    AthleteCompleteScheduleSlotRequest,
+    AthleteUpcomingSessionResponse,
+    CompleteScheduleSlotResponse,
+)
 from app.services.activity_type import ActivityTypeService
 from app.services.athlete import AthleteService
 from app.services.athlete_weight import AthleteWeightService
@@ -349,6 +353,24 @@ async def list_upcoming_sessions(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Требуется профиль атлета")
 
     return await ScheduleService(db).list_upcoming_for_athlete(user.athlete_profile, days=days)
+
+
+@router.post("/schedule/complete-slot", response_model=CompleteScheduleSlotResponse)
+async def complete_own_schedule_slot(
+    data: AthleteCompleteScheduleSlotRequest,
+    user: AthleteUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> CompleteScheduleSlotResponse:
+    if user.athlete_profile is None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Требуется профиль атлета")
+
+    return await ScheduleService(db).complete_own_schedule_slot(
+        user.athlete_profile,
+        data.occurrence_date,
+        data.start_time,
+        data.activity_type_id,
+        data.effort,
+    )
 
 
 @router.get("/plan", response_model=AthletePlanResponse)

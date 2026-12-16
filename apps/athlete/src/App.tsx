@@ -82,6 +82,9 @@ async function openPlannedWorkout(
     durationMin: session.duration_min,
     metValue: session.met_value ?? null,
     caloriesKcal: session.calories_kcal ?? null,
+    activityTypeId: session.activity_type_id ?? null,
+    occurrenceDate: session.occurrence_date,
+    startTime: session.start_time,
   });
   setWorkout(workout);
 }
@@ -255,6 +258,10 @@ export default function App() {
               onClose={() => {
                 setGuidedWorkout(null);
                 setGuidedPlan(null);
+              }}
+              onPlanLogged={() => {
+                void refreshSessionsStats();
+                setWeekProgressRefreshKey((value) => value + 1);
               }}
             />
           ) : tab === "home" ? (

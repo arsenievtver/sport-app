@@ -193,6 +193,14 @@ export interface CompleteScheduleSlotPayload {
   effort: number;
 }
 
+/** Athlete self-complete of a planned slot (same ledger as coach). */
+export interface AthleteCompleteScheduleSlotPayload {
+  occurrence_date: string;
+  start_time: string;
+  activity_type_id: string;
+  effort: number;
+}
+
 export interface CompleteScheduleSlotResponse {
   athlete_id: string;
   occurrence_date: string;
@@ -201,6 +209,9 @@ export interface CompleteScheduleSlotResponse {
   activity_name: string;
   effort: number;
 }
+
+/** Minimum share of planned slot duration the guided run must cover to count. */
+export const GUIDED_PLAN_CREDIT_FRACTION = 0.8;
 
 export function scheduleSessionKey(
   occurrenceDate: string,

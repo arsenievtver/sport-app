@@ -165,6 +165,29 @@ async def assign_schedule_activity(
     )
 
 
+@mcp.tool(
+    description="Засчитать слот в журнал: дата ГГГГ-ММ-ДД, время, activity_id, effort 1–10.",
+)
+async def complete_schedule_slot(
+    athlete: str,
+    occurrence_date: str,
+    start_time: str,
+    activity_id: str,
+    effort: int = 5,
+) -> str:
+    return await _call(
+        "POST",
+        "/mcp/schedule/complete-slot",
+        {
+            "athlete": athlete,
+            "occurrence_date": occurrence_date,
+            "start_time": start_time,
+            "activity_id": activity_id,
+            "effort": effort,
+        },
+    )
+
+
 @mcp.tool(description="Расписание атлета: вид, MET, ккал и id ленты, если она прикреплена.")
 async def list_schedule(athlete: str, days: int = 14) -> str:
     params = httpx.QueryParams({"athlete": athlete, "days": str(days)})

@@ -1032,20 +1032,6 @@ class ScheduleService:
         data: CompleteScheduleSlotRequest,
     ) -> CompleteScheduleSlotResponse:
         start_time = _parse_time(data.start_time)
-        existing = await self.db.execute(
-            select(ScheduleSlotCompletion).where(
-                ScheduleSlotCompletion.coach_id == coach_profile.id,
-                ScheduleSlotCompletion.athlete_id == data.athlete_id,
-                ScheduleSlotCompletion.occurrence_date == data.occurrence_date,
-                ScheduleSlotCompletion.start_time == start_time,
-            )
-        )
-        if existing.scalar_one_or_none() is not None:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Тренировка уже завершена",
-            )
-
         grid = await self.get_week_grid(coach_profile, data.occurrence_date)
         slot_cell = next(
             (
@@ -1063,17 +1049,113 @@ class ScheduleService:
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Слот расписания не найден",
             )
-
         link = await self._get_coach_athlete_link(coach_profile, data.athlete_id)
-        await self._ensure_activity_type(data.activity_type_id, coach_profile)
+        return await self._finalize_slot_completion(
+            coach_profile=coach_profile,
+            link=link,
+            athlete_id=data.athlete_id,
+            occurrence_date=data.occurrence_date,
+            start_time=start_time,
+            start_time_str=data.start_time,
+            activity_type_id=data.activity_type_id,
+            effort=data.effort,
+            duration_min=grid.settings.slot_duration_min,
+        )
+
+    async def complete_own_schedule_slot(
+        self,
+        athlete_profile: AthleteProfile,
+        occurrence_date: date,
+        start_time_str: str,
+        activity_type_id: UUID,
+        effort: int,
+    ) -> CompleteScheduleSlotResponse:
+        """Athlete marks their own planned slot (same ledger as coach complete-slot)."""
+        start_time = _parse_time(start_time_str)
+        link_result = await self.db.execute(
+            select(CoachAthleteLink)
+            .where(
+                CoachAthleteLink.athlete_id == athlete_profile.id,
+                CoachAthleteLink.status == CoachAthleteLinkStatus.active,
+            )
+            .options(selectinload(CoachAthleteLink.coach))
+        )
+        links = list(link_result.scalars().all())
+        if not links:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="У атлета нет тренера")
+
+        for link in links:
+            coach = link.coach
+            grid = await self.get_week_grid(coach, occurrence_date)
+            slot_cell = next(
+                (
+                    cell
+                    for cell in grid.cells
+                    if cell.date == occurrence_date
+                    and cell.start_time == start_time_str
+                    and cell.athlete is not None
+                    and cell.athlete.athlete_id == athlete_profile.id
+                ),
+                None,
+            )
+            if slot_cell is None:
+                continue
+            return await self._finalize_slot_completion(
+                coach_profile=coach,
+                link=link,
+                athlete_id=athlete_profile.id,
+                occurrence_date=occurrence_date,
+                start_time=start_time,
+                start_time_str=start_time_str,
+                activity_type_id=activity_type_id,
+                effort=effort,
+                duration_min=grid.settings.slot_duration_min,
+            )
+
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Слот расписания не найден",
+        )
+
+    async def _finalize_slot_completion(
+        self,
+        *,
+        coach_profile: CoachProfile,
+        link: CoachAthleteLink,
+        athlete_id: UUID,
+        occurrence_date: date,
+        start_time: time,
+        start_time_str: str,
+        activity_type_id: UUID,
+        effort: int,
+        duration_min: int,
+    ) -> CompleteScheduleSlotResponse:
+        existing = await self.db.execute(
+            select(ScheduleSlotCompletion).where(
+                ScheduleSlotCompletion.coach_id == coach_profile.id,
+                ScheduleSlotCompletion.athlete_id == athlete_id,
+                ScheduleSlotCompletion.occurrence_date == occurrence_date,
+                ScheduleSlotCompletion.start_time == start_time,
+            )
+        )
+        if existing.scalar_one_or_none() is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Тренировка уже завершена",
+            )
+
+        await self._ensure_activity_type(activity_type_id, coach_profile)
         activity_result = await self.db.execute(
-            select(ActivityType).where(ActivityType.id == data.activity_type_id)
+            select(ActivityType).where(ActivityType.id == activity_type_id)
         )
         activity_type = activity_result.scalar_one()
-        effort = clamp_activity_effort(data.effort)
-        duration_min = grid.settings.slot_duration_min
-        effective_met = calculate_effective_met(activity_type.met_value, effort)
-        load_met_minutes = calculate_load_met_minutes(activity_type.met_value, duration_min, effort)
+        clamped_effort = clamp_activity_effort(effort)
+        effective_met = calculate_effective_met(activity_type.met_value, clamped_effort)
+        load_met_minutes = calculate_load_met_minutes(
+            activity_type.met_value,
+            duration_min,
+            clamped_effort,
+        )
 
         await self.db.refresh(link, attribute_names=["athlete"])
         weight_kg = await AthleteWeightService(self.db).get_current_weight_kg(link.athlete)
@@ -1088,10 +1170,10 @@ class ScheduleService:
             link_id=link.id,
             kind=CoachAthleteSessionEntryKind.debit,
             sessions_count=1,
-            entry_date=data.occurrence_date,
+            entry_date=occurrence_date,
             activity_type_id=activity_type.id,
             duration_min=duration_min,
-            effort=effort,
+            effort=clamped_effort,
             effective_met=effective_met,
             load_met_minutes=load_met_minutes,
             weight_kg_used=weight_kg,
@@ -1102,8 +1184,8 @@ class ScheduleService:
 
         completion = ScheduleSlotCompletion(
             coach_id=coach_profile.id,
-            athlete_id=data.athlete_id,
-            occurrence_date=data.occurrence_date,
+            athlete_id=athlete_id,
+            occurrence_date=occurrence_date,
             start_time=start_time,
             session_entry_id=entry.id,
         )
@@ -1111,12 +1193,12 @@ class ScheduleService:
         await self.db.flush()
 
         return CompleteScheduleSlotResponse(
-            athlete_id=data.athlete_id,
-            occurrence_date=data.occurrence_date,
-            start_time=data.start_time,
+            athlete_id=athlete_id,
+            occurrence_date=occurrence_date,
+            start_time=start_time_str,
             sessions_balance=link.sessions_balance,
             activity_name=activity_type.name_ru,
-            effort=effort,
+            effort=clamped_effort,
         )
 
     async def _get_coach_athlete_link(

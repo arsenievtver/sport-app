@@ -14,8 +14,10 @@ import type {
   AthleteProfile,
   AthleteProfileUpdatePayload,
   AthleteSessionsStats,
+  AthleteCompleteScheduleSlotPayload,
   AthleteUpcomingSession,
   AthleteWeekProgress,
+  CompleteScheduleSlotResponse,
   JoinCoachPayload,
   PushSubscriptionCreatePayload,
   PushSubscriptionStatus,
@@ -136,6 +138,16 @@ export async function completeAthleteSession(
     body: JSON.stringify(payload),
   });
   return res.json() as Promise<AthleteCompleteSessionResponse>;
+}
+
+export async function completeAthleteScheduleSlot(
+  payload: AthleteCompleteScheduleSlotPayload,
+): Promise<CompleteScheduleSlotResponse> {
+  const res = await authenticatedFetchOk("/athlete/schedule/complete-slot", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.json() as Promise<CompleteScheduleSlotResponse>;
 }
 
 export async function fetchAthletePlan(): Promise<AthletePlan> {
