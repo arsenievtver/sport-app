@@ -188,6 +188,25 @@ async def complete_schedule_slot(
     )
 
 
+@mcp.tool(description="Поменять усилие у уже засчитанного слота: дата, время, effort 1–10.")
+async def update_schedule_slot_effort(
+    athlete: str,
+    occurrence_date: str,
+    start_time: str,
+    effort: int,
+) -> str:
+    return await _call(
+        "POST",
+        "/mcp/schedule/slot-effort",
+        {
+            "athlete": athlete,
+            "occurrence_date": occurrence_date,
+            "start_time": start_time,
+            "effort": effort,
+        },
+    )
+
+
 @mcp.tool(description="Расписание атлета: вид, MET, ккал и id ленты, если она прикреплена.")
 async def list_schedule(athlete: str, days: int = 14) -> str:
     params = httpx.QueryParams({"athlete": athlete, "days": str(days)})

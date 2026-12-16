@@ -1117,6 +1117,79 @@ class ScheduleService:
             detail="Слот расписания не найден",
         )
 
+    async def update_own_slot_effort(
+        self,
+        athlete_profile: AthleteProfile,
+        occurrence_date: date,
+        start_time_str: str,
+        effort: int,
+    ) -> CompleteScheduleSlotResponse:
+        """Change effort on an already completed slot (recalculates MET/kcal)."""
+        start_time = _parse_time(start_time_str)
+        result = await self.db.execute(
+            select(ScheduleSlotCompletion)
+            .where(
+                ScheduleSlotCompletion.athlete_id == athlete_profile.id,
+                ScheduleSlotCompletion.occurrence_date == occurrence_date,
+                ScheduleSlotCompletion.start_time == start_time,
+            )
+            .options(selectinload(ScheduleSlotCompletion.session_entry))
+        )
+        completion = result.scalar_one_or_none()
+        if completion is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Завершённая тренировка не найдена",
+            )
+        entry = completion.session_entry
+        if entry is None or entry.activity_type_id is None or entry.duration_min is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Запись тренировки не найдена",
+            )
+        activity_result = await self.db.execute(
+            select(ActivityType).where(ActivityType.id == entry.activity_type_id)
+        )
+        activity_type = activity_result.scalar_one_or_none()
+        if activity_type is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Вид тренировки не найден",
+            )
+        clamped_effort = clamp_activity_effort(effort)
+        duration_min = entry.duration_min
+        effective_met = calculate_effective_met(activity_type.met_value, clamped_effort)
+        load_met_minutes = calculate_load_met_minutes(
+            activity_type.met_value,
+            duration_min,
+            clamped_effort,
+        )
+        weight_kg = entry.weight_kg_used
+        calories_kcal = (
+            calculate_workout_calories(effective_met, duration_min, weight_kg)
+            if weight_kg is not None
+            else None
+        )
+        entry.effort = clamped_effort
+        entry.effective_met = effective_met
+        entry.load_met_minutes = load_met_minutes
+        entry.calories_kcal = calories_kcal
+        await self.db.flush()
+
+        link_result = await self.db.execute(
+            select(CoachAthleteLink).where(CoachAthleteLink.id == entry.link_id)
+        )
+        link = link_result.scalar_one_or_none()
+        balance = link.sessions_balance if link is not None else 0
+        return CompleteScheduleSlotResponse(
+            athlete_id=athlete_profile.id,
+            occurrence_date=occurrence_date,
+            start_time=start_time_str,
+            sessions_balance=balance,
+            activity_name=activity_type.name_ru,
+            effort=clamped_effort,
+        )
+
     async def _finalize_slot_completion(
         self,
         *,

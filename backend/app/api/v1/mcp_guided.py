@@ -81,6 +81,13 @@ class McpCompleteSlot(BaseModel):
     effort: int = Field(default=5, ge=1, le=10)
 
 
+class McpSlotEffort(BaseModel):
+    athlete: str = Field(min_length=1, max_length=200)
+    occurrence_date: str = Field(min_length=10, max_length=10)
+    start_time: str = Field(min_length=4, max_length=5)
+    effort: int = Field(ge=1, le=10)
+
+
 class McpGuidedWorkoutReplace(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     source_text: str = ""
@@ -318,6 +325,39 @@ async def complete_schedule_slot(
         day,
         data.start_time,
         data.activity_id,
+        data.effort,
+    )
+    return {
+        "ok": True,
+        "athlete_id": str(result.athlete_id),
+        "occurrence_date": result.occurrence_date.isoformat(),
+        "start_time": result.start_time,
+        "activity_name": result.activity_name,
+        "effort": result.effort,
+        "sessions_balance": result.sessions_balance,
+    }
+
+
+@router.post("/schedule/slot-effort", dependencies=[Depends(require_mcp_token)])
+async def update_schedule_slot_effort(
+    data: McpSlotEffort,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict[str, Any]:
+    service = GuidedWorkoutService(db)
+    try:
+        profile = await service.resolve_athlete(data.athlete)
+        day = date.fromisoformat(data.occurrence_date)
+    except GuidedWorkoutValidationError as exc:
+        raise _validation_error(exc) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Дата в формате ГГГГ-ММ-ДД",
+        ) from exc
+    result = await ScheduleService(db).update_own_slot_effort(
+        profile,
+        day,
+        data.start_time,
         data.effort,
     )
     return {
