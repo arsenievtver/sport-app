@@ -33,8 +33,8 @@ const interval: GuidedBlock = {
 
 const sets: GuidedBlock = {
   kind: "sets",
-  title: "Жим",
-  cue: "Жим лёжа",
+  title: "Жим лёжа с гантелями на горизонтальной скамье",
+  cue: "Жим лёжа с гантелями на горизонтальной скамье",
   rest_sec: 8,
   sets: [
     { reps: 15, load_kg: 20 },
@@ -136,8 +136,8 @@ const armed = reduceGuidedPlayer(
 );
 assert(armed.state.phase === "ready" && armed.effect.bell === "prep", "race follows the announce");
 
-const set1Say = "Жим лёжа, 20 кило, 15 раз";
-const set2Say = "Жим лёжа, 22,5 кило, 12 раз";
+const set1Say = "Жим лёжа с гантелями на горизонтальной скамье, 20 кило, 15 раз";
+const set2Say = "Жим лёжа с гантелями на горизонтальной скамье, 22,5 кило, 12 раз";
 const A_SET1 = guidedAnnounceHoldMs(set1Say);
 const A_SET2 = guidedAnnounceHoldMs(set2Say);
 const A_OPEN = guidedAnnounceHoldMs("Груша");
@@ -229,10 +229,18 @@ const afterPreviewRest = reduceGuidedPlayer(
 assert(afterPreviewRest.state.phase === "ready" && afterPreviewRest.effect.bell === "prep", "preview skips a second announce");
 assert(afterPreviewRest.effect.say == null, "race starts without re-saying");
 
-assert(spokenSetCue(sets, sets.sets[1]) === "Жим лёжа, 22,5 кило, 12 раз", "half kilos use a comma");
+assert(
+  spokenSetCue(sets, sets.sets[1]) ===
+    "Жим лёжа с гантелями на горизонтальной скамье, 22,5 кило, 12 раз",
+  "half kilos use a comma",
+);
 assert(describeGuidedBlock(interval) === "2 × 0:10, отдых 0:05", "interval summary");
 assert(describeGuidedBlock(open) === "пока не скажешь «готово»", "open summary");
-assert(guidedSpeakLabel(minute, 1) === "Следующий", "short round cue is spoken as-is");
+assert(guidedSpeakLabel(minute, 1) === "Следующий", "round cue is spoken as-is");
+assert(
+  guidedSpeakLabel(sets, 0) === set1Say,
+  "set announce keeps the full coach cue",
+);
 
 const twice = reduceGuidedPlayer({ blocks: [interval] }, bag.result.state, { type: "midpoint" }, NOW);
 assert(twice.state === bag.result.state, "midpoint after the session does not move state");

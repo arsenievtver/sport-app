@@ -105,3 +105,9 @@
   gap: var(--space-2);
   margin-top: auto;
 }
+
+.guided-player__unlock {
+  min-height: 3.25rem;
+  user-select: none;
+  touch-action: none;
+}

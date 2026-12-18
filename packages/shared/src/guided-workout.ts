@@ -127,22 +127,19 @@ export function guidedCurrentCue(block: GuidedBlock, stepIndex: number): string 
   return block.cue;
 }
 
-/** Short enough to say before the race start; long coach lines stay on screen. */
+/** What to speak before the race start — keep the coach wording, do not shorten. */
 export function guidedSpeakLabel(block: GuidedBlock, stepIndex: number): string {
   if (block.kind === "interval") {
-    if (block.rounds.length > 1) {
-      const cue = block.rounds[stepIndex]?.cue ?? block.cue;
-      if (cue.length > 64) return `${block.title}, раунд ${stepIndex + 1}`;
-      return cue;
-    }
-    return block.title || block.cue;
+    if (block.rounds.length > 1) return block.rounds[stepIndex]?.cue ?? block.cue;
+    return block.cue || block.title;
   }
   if (block.kind === "sets") return spokenSetCue(block, block.sets[stepIndex]);
-  return block.title || block.cue;
+  return block.cue || block.title;
 }
 
 export function guidedAnnounceHoldMs(text: string): number {
-  return Math.min(5500, Math.max(2000, 700 + text.length * 45));
+  // Rough ru-RU TTS pace; long coach lines need room before the race beeps.
+  return Math.min(14_000, Math.max(2500, 900 + text.length * 55));
 }
 
 export function guidedStepLabel(block: GuidedBlock, stepIndex: number): string {

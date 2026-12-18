@@ -327,8 +327,25 @@ export function GuidedWorkoutPlayer({
   const [effort, setEffort] = useState(ACTIVITY_EFFORT_DEFAULT);
   const [logBusy, setLogBusy] = useState(false);
   const [logError, setLogError] = useState<string | null>(null);
+  const [controlsLocked, setControlsLocked] = useState(false);
+  const unlockHoldRef = useRef<number | null>(null);
   const stateRef = useRef<PlayerState | null>(null);
   const elapsedRef = useRef({ accumulated: 0, segmentStart: null as number | null, paused: false });
+
+  function clearUnlockHold(): void {
+    if (unlockHoldRef.current != null) {
+      window.clearTimeout(unlockHoldRef.current);
+      unlockHoldRef.current = null;
+    }
+  }
+
+  function startUnlockHold(): void {
+    clearUnlockHold();
+    unlockHoldRef.current = window.setTimeout(() => {
+      unlockHoldRef.current = null;
+      setControlsLocked(false);
+    }, 800);
+  }
 
   function elapsedMsNow(): number {
     const stamp = elapsedRef.current;
@@ -368,21 +385,38 @@ export function GuidedWorkoutPlayer({
   }, []);
 
   useEffect(() => {
-    if (!started) return;
+    if (!started || wrapUp) return;
     let released = false;
     let sentinel: WakeLockSentinel | null = null;
-    void navigator.wakeLock
-      ?.request("screen")
-      .then((lock) => {
-        if (released) void lock.release();
-        else sentinel = lock;
-      })
-      .catch(() => undefined);
+
+    const requestLock = () => {
+      if (released || document.visibilityState !== "visible") return;
+      void navigator.wakeLock
+        ?.request("screen")
+        .then((lock) => {
+          if (released) {
+            void lock.release();
+            return;
+          }
+          sentinel = lock;
+          lock.addEventListener("release", () => {
+            if (!released && document.visibilityState === "visible") requestLock();
+          });
+        })
+        .catch(() => undefined);
+    };
+
+    requestLock();
+    const onVisible = () => {
+      if (document.visibilityState === "visible") requestLock();
+    };
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       released = true;
+      document.removeEventListener("visibilitychange", onVisible);
       void sentinel?.release();
     };
-  }, [started]);
+  }, [started, wrapUp]);
 
   const apply = useCallback(
     (event: PlayerEvent) => {
@@ -472,6 +506,8 @@ export function GuidedWorkoutPlayer({
     setWrapUp(null);
     setLogError(null);
     setEffort(ACTIVITY_EFFORT_DEFAULT);
+    setControlsLocked(false);
+    clearUnlockHold();
     const result = startGuidedPlayer(workout, Date.now());
     stateRef.current = result.state;
     setPlayer(result.state);
@@ -508,8 +544,9 @@ export function GuidedWorkoutPlayer({
         ) : null}
         <p className="guided-plan__lead text-secondary">
           Сначала голос говорит, что делать, потом стартовый сигнал как перед забегом. За десять
-          секунд до конца отдыха — сигнал, за пять — название следующего. Экран лучше не гасить:
-          таймер идёт, пока тренировка открыта.
+          секунд до конца отдыха — сигнал, за пять — что дальше. Во время подхода можно включить
+          защиту от случайных нажатий. Экран стараемся не гасить сами — но телефон лучше не
+          блокировать вручную.
         </p>
         <ol className="guided-plan__list">
           {workout.blocks.map((block, index) => (
@@ -658,6 +695,7 @@ export function GuidedWorkoutPlayer({
         <p className="guided-player__cue guided-player__cue--lead">{cue}</p>
       ) : showSet && set ? (
         <>
+          <p className="guided-player__cue guided-player__cue--lead">{cue}</p>
           <p className="guided-player__hero">{set.reps}</p>
           <p className="guided-player__cue">
             {set.load_kg != null ? `${formatGuidedLoadKg(set.load_kg)} кг` : "свой вес"}
@@ -666,7 +704,7 @@ export function GuidedWorkoutPlayer({
       ) : remaining != null ? (
         <p className="guided-player__hero">{formatGuidedClock(remaining)}</p>
       ) : (
-        <p className="guided-player__cue">{cue}</p>
+        <p className="guided-player__cue guided-player__cue--lead">{cue}</p>
       )}
       {!announcing &&
       !preparing &&
@@ -681,35 +719,62 @@ export function GuidedWorkoutPlayer({
       {player.phase === "rest" && upcoming ? (
         <p className="guided-player__next text-secondary">После отдыха: {upcoming}</p>
       ) : null}
-      {(player.phase === "work" || player.phase === "paused") && block.detail ? (
+      {(player.phase === "work" || player.phase === "paused" || player.phase === "announce") &&
+      block.detail ? (
         <p className="guided-player__detail text-secondary">{block.detail}</p>
       ) : null}
       <div className="guided-player__actions">
-        {primary ? (
-          <button type="button" className="btn btn-solid btn-solid--primary btn--block" onClick={primary.run}>
-            {primary.label}
-          </button>
-        ) : null}
-        {player.phase === "work" ||
-        player.phase === "rest" ||
-        player.phase === "ready" ||
-        player.phase === "announce" ? (
+        {controlsLocked ? (
           <button
             type="button"
-            className="btn btn-outline btn-outline--primary btn--block"
-            onClick={() => apply({ type: "pause" })}
+            className="btn btn-outline btn-outline--muted btn--block guided-player__unlock"
+            onPointerDown={startUnlockHold}
+            onPointerUp={clearUnlockHold}
+            onPointerLeave={clearUnlockHold}
+            onPointerCancel={clearUnlockHold}
           >
-            Пауза
+            Экран защищён · удерживайте, чтобы снять
           </button>
-        ) : null}
-        {skipRound ? (
-          <button type="button" className="btn btn-outline btn-outline--primary btn--block" onClick={skipRound.run}>
-            {skipRound.label}
-          </button>
-        ) : null}
-        <button type="button" className="btn btn-outline btn-outline--muted btn--block" onClick={openWrapUp}>
-          Закончить
-        </button>
+        ) : (
+          <>
+            {primary ? (
+              <button type="button" className="btn btn-solid btn-solid--primary btn--block" onClick={primary.run}>
+                {primary.label}
+              </button>
+            ) : null}
+            {player.phase === "work" ||
+            player.phase === "rest" ||
+            player.phase === "ready" ||
+            player.phase === "announce" ? (
+              <button
+                type="button"
+                className="btn btn-outline btn-outline--primary btn--block"
+                onClick={() => apply({ type: "pause" })}
+              >
+                Пауза
+              </button>
+            ) : null}
+            {skipRound ? (
+              <button
+                type="button"
+                className="btn btn-outline btn-outline--primary btn--block"
+                onClick={skipRound.run}
+              >
+                {skipRound.label}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="btn btn-outline btn-outline--primary btn--block"
+              onClick={() => setControlsLocked(true)}
+            >
+              Защита от нажатий
+            </button>
+            <button type="button" className="btn btn-outline btn-outline--muted btn--block" onClick={openWrapUp}>
+              Закончить
+            </button>
+          </>
+        )}
       </div>
     </div>
   );
