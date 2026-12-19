@@ -3,7 +3,12 @@
   flex-direction: column;
   gap: var(--space-3);
   min-height: 0;
-  height: min(72vh, 680px);
+  height: calc(
+    100dvh
+    - var(--shell-header-float-offset)
+    - var(--content-header-gap)
+    - max(var(--content-padding), var(--safe-bottom))
+  );
 }
 
 .coach-chat__hint {
@@ -91,7 +96,7 @@
 
 .coach-chat__composer {
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: var(--space-2);
   align-items: end;
   padding-top: var(--space-2);
@@ -113,20 +118,45 @@
 }
 
 .coach-chat__send {
-  border: 1px solid var(--color-border);
-  background: var(--color-surface);
-  color: var(--color-text);
-  border-radius: var(--radius-md);
-  padding: var(--space-2) var(--space-3);
-  font: inherit;
-  font-size: var(--text-sm);
-  font-weight: var(--font-semibold);
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--color-primary) 45%, transparent);
+  border-radius: var(--radius-full);
+  background:
+    radial-gradient(
+      circle at 50% 35%,
+      color-mix(in srgb, var(--color-primary) 28%, transparent) 0%,
+      color-mix(in srgb, var(--color-primary) 8%, transparent) 55%,
+      transparent 100%
+    ),
+    color-mix(in srgb, var(--color-surface) 88%, transparent);
+  color: var(--color-primary);
   cursor: pointer;
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--color-primary) 12%, transparent),
+    0 8px 24px color-mix(in srgb, var(--color-primary) 18%, transparent);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.coach-chat__send svg {
+  width: 24px;
+  height: 24px;
+}
+
+.coach-chat__send:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
 }
 
 .coach-chat__send:disabled {
-  opacity: 0.5;
+  opacity: 0.45;
   cursor: default;
+  border-color: color-mix(in srgb, var(--color-primary) 22%, transparent);
+  box-shadow: none;
+  background: color-mix(in srgb, var(--color-surface) 88%, transparent);
 }
 
 .coach-chat__clear {

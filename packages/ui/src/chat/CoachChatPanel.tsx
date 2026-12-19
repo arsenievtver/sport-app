@@ -10,6 +10,7 @@ import {
   type CoachAiChatChoice,
   type CoachAiChatMessage,
 } from "@sport-app/shared";
+import { IconArrowUp } from "../icons/UiIcons";
 
 function bubbleClassName(role: string): string {
   if (role === "user") {
@@ -174,9 +175,10 @@ export function CoachChatPanel({ onBack }: { onBack?: () => void } = {}) {
         <button
           type="submit"
           className="coach-chat__send"
+          aria-label="Отправить"
           disabled={sending || booting || !threadId || !draft.trim()}
         >
-          Отправить
+          <IconArrowUp />
         </button>
       </form>
     </div>

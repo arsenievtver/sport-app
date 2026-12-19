@@ -97,6 +97,7 @@ export default function App() {
         title={title}
         contentKey={assistantOpen ? `assistant-${chatResetKey}` : tab}
         className={tab === "schedule" && !assistantOpen ? "app-shell--schedule-landscape" : undefined}
+        onBack={assistantOpen ? () => setAssistantOpen(false) : undefined}
         headerEnd={
           assistantOpen ? (
             <button
@@ -109,28 +110,30 @@ export default function App() {
           ) : undefined
         }
         bottomNav={
-          <BottomNav
-            items={navItems}
-            activeId={tab}
-            onChange={(id) => {
-              const next = id as CoachTab;
-              setAssistantOpen(false);
-              setTab(next);
-              if (next !== "settings") {
-                setSettingsView("settings");
-              }
-            }}
-            action={{
-              id: "assistant",
-              label: "Помощник",
-              icon: <BottomNavIconAssistant />,
-              active: assistantOpen,
-              onClick: () => {
-                setAssistantOpen((open) => !open);
-                setSettingsView("settings");
-              },
-            }}
-          />
+          assistantOpen ? undefined : (
+            <BottomNav
+              items={navItems}
+              activeId={tab}
+              onChange={(id) => {
+                const next = id as CoachTab;
+                setAssistantOpen(false);
+                setTab(next);
+                if (next !== "settings") {
+                  setSettingsView("settings");
+                }
+              }}
+              action={{
+                id: "assistant",
+                label: "Помощник",
+                icon: <BottomNavIconAssistant />,
+                active: assistantOpen,
+                onClick: () => {
+                  setAssistantOpen(true);
+                  setSettingsView("settings");
+                },
+              }}
+            />
+          )
         }
       >
         {assistantOpen ? (
