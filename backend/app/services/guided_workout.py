@@ -185,6 +185,27 @@ class GuidedWorkoutService:
         await self.db.flush()
         return picked[0][1]
 
+    async def attach_activity_id(self, row: AthleteGuidedWorkout, activity_id: uuid.UUID) -> str:
+        from app.models.activity_type import ActivityType
+
+        activity = await self.db.get(ActivityType, activity_id)
+        if activity is None or not activity.is_active:
+            raise GuidedWorkoutValidationError("Вид тренировки не найден")
+        others = (
+            await self.db.execute(
+                select(AthleteGuidedWorkout).where(
+                    AthleteGuidedWorkout.athlete_id == row.athlete_id,
+                    AthleteGuidedWorkout.activity_type_id == activity_id,
+                    AthleteGuidedWorkout.id != row.id,
+                )
+            )
+        ).scalars()
+        for other in others:
+            other.activity_type_id = None
+        row.activity_type_id = activity_id
+        await self.db.flush()
+        return activity.name_ru
+
 
 def _phone_or_none(value: str) -> str | None:
     digits = re.sub(r"\D", "", value)

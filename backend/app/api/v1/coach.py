@@ -9,8 +9,11 @@ from app.core.database import get_db
 from app.core.deps import CoachUser
 from app.models.user import CoachProfile
 from app.schemas.activity_type import ActivityTypesListResponse
+from app.schemas.athlete_weight import (
+    AthleteWeightDynamicsResponse,
+    AthleteWeightMeasurementRequest,
+)
 from app.schemas.auth import UserResponse
-from app.schemas.athlete_weight import AthleteWeightDynamicsResponse, AthleteWeightMeasurementRequest
 from app.schemas.coach import (
     AddSessionsRequest,
     CoachAthleteActiveCreditBatch,
@@ -19,6 +22,23 @@ from app.schemas.coach import (
     CoachAthleteSummary,
     CoachAthleteWeightMeasurementResponse,
     CreateManagedAthleteRequest,
+)
+from app.schemas.custom_workout import (
+    CustomWorkoutCreateRequest,
+    CustomWorkoutDraftFromTextRequest,
+    CustomWorkoutDraftResponse,
+    CustomWorkoutResponse,
+    CustomWorkoutUpdateRequest,
+)
+from app.schemas.guided_workout import (
+    CoachGuidedScheduleActivity,
+    CoachGuidedWorkoutAssignRequest,
+    CoachGuidedWorkoutListItem,
+    GuidedDraftChatRequest,
+    GuidedDraftChatResponse,
+    GuidedWorkoutDraftFromTextRequest,
+    GuidedWorkoutDraftResponse,
+    GuidedWorkoutResponse,
 )
 from app.schemas.schedule import (
     CoachScheduleSettingsResponse,
@@ -34,15 +54,10 @@ from app.services.activity_type import ActivityTypeService
 from app.services.auth import user_to_response
 from app.services.coach import CoachService
 from app.services.coach_custom_workout import CoachCustomWorkoutService
+from app.services.coach_guided_workout import CoachGuidedWorkoutService
+from app.services.guided_draft_from_text import GuidedDraftFromTextService
 from app.services.media import save_avatar
 from app.services.schedule import ScheduleService
-from app.schemas.custom_workout import (
-    CustomWorkoutCreateRequest,
-    CustomWorkoutDraftFromTextRequest,
-    CustomWorkoutDraftResponse,
-    CustomWorkoutResponse,
-    CustomWorkoutUpdateRequest,
-)
 from app.services.workout_draft_from_text import WorkoutDraftFromTextService
 
 router = APIRouter(prefix="/coach")
@@ -332,3 +347,69 @@ async def delete_custom_workout(
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> None:
     await CoachCustomWorkoutService(db).delete(coach_profile, workout_id)
+
+
+@router.get("/guided-workouts", response_model=list[CoachGuidedWorkoutListItem])
+async def list_guided_workouts(
+    coach_profile: Annotated[CoachProfile, Depends(get_current_coach_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> list[CoachGuidedWorkoutListItem]:
+    return await CoachGuidedWorkoutService(db).list_for_coach(coach_profile)
+
+
+@router.post(
+    "/guided-workouts/draft-from-text",
+    response_model=GuidedWorkoutDraftResponse,
+)
+async def draft_guided_workout_from_text(
+    data: GuidedWorkoutDraftFromTextRequest,
+    coach_profile: Annotated[CoachProfile, Depends(get_current_coach_profile)],
+) -> GuidedWorkoutDraftResponse:
+    _ = coach_profile
+    return await GuidedDraftFromTextService().draft(data)
+
+
+@router.post(
+    "/guided-workouts/draft-chat",
+    response_model=GuidedDraftChatResponse,
+)
+async def draft_guided_workout_chat(
+    data: GuidedDraftChatRequest,
+    coach_profile: Annotated[CoachProfile, Depends(get_current_coach_profile)],
+) -> GuidedDraftChatResponse:
+    _ = coach_profile
+    return await GuidedDraftFromTextService().chat(data)
+
+
+@router.get(
+    "/athletes/{athlete_id}/guided-activities",
+    response_model=list[CoachGuidedScheduleActivity],
+)
+async def list_guided_schedule_activities(
+    athlete_id: UUID,
+    coach_profile: Annotated[CoachProfile, Depends(get_current_coach_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> list[CoachGuidedScheduleActivity]:
+    return await CoachGuidedWorkoutService(db).schedule_activities(coach_profile, athlete_id)
+
+
+@router.post(
+    "/guided-workouts",
+    response_model=GuidedWorkoutResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def assign_guided_workout(
+    data: CoachGuidedWorkoutAssignRequest,
+    coach_profile: Annotated[CoachProfile, Depends(get_current_coach_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> GuidedWorkoutResponse:
+    return await CoachGuidedWorkoutService(db).assign(coach_profile, data)
+
+
+@router.delete("/guided-workouts/{workout_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_guided_workout(
+    workout_id: UUID,
+    coach_profile: Annotated[CoachProfile, Depends(get_current_coach_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> None:
+    await CoachGuidedWorkoutService(db).delete(coach_profile, workout_id)

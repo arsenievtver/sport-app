@@ -59,6 +59,8 @@ class Settings(BaseSettings):
     yandex_ai_api_key: str | None = None
     yandex_ai_folder_id: str | None = None
     yandex_gpt_model: str = "yandexgpt-lite/latest"
+    # Empty means the same model as other drafts. Set a stronger model if the folder has it.
+    yandex_gpt_guided_model: str = ""
     # emb://… model suffixes (256-dim)
     yandex_embedding_doc_model: str = "text-search-doc/latest"
     yandex_embedding_query_model: str = "text-search-query/latest"

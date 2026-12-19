@@ -136,6 +136,61 @@ class GuidedWorkoutResponse(BaseModel):
     activity_type_id: UUID | None = None
 
 
+class GuidedWorkoutDraftFromTextRequest(BaseModel):
+    text: str = Field(min_length=8, max_length=8000)
+    title: str | None = Field(default=None, max_length=200)
+
+
+class GuidedWorkoutDraftResponse(BaseModel):
+    title: str
+    source_text: str
+    blocks: list[GuidedBlock]
+    warnings: list[str] = Field(default_factory=list)
+    repaired: bool = False
+
+
+class GuidedDraftChatMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    text: str = Field(min_length=1, max_length=4000)
+
+
+class GuidedDraftChatRequest(BaseModel):
+    messages: list[GuidedDraftChatMessage] = Field(min_length=1, max_length=24)
+    title: str | None = Field(default=None, max_length=200)
+
+
+class GuidedDraftChatResponse(BaseModel):
+    status: Literal["ask", "draft"]
+    message: str | None = None
+    draft: GuidedWorkoutDraftResponse | None = None
+
+
+class CoachGuidedWorkoutAssignRequest(BaseModel):
+    athlete_id: UUID
+    title: str = Field(min_length=1, max_length=200)
+    source_text: str | None = Field(default=None, max_length=8000)
+    blocks: list[GuidedBlock] = Field(min_length=1, max_length=40)
+    activity_type_id: UUID | None = None
+    replace_existing: bool = False
+
+
+class CoachGuidedScheduleActivity(BaseModel):
+    activity_type_id: UUID
+    activity_name: str
+    guided_workout_id: UUID | None = None
+    guided_title: str | None = None
+
+
+class CoachGuidedWorkoutListItem(BaseModel):
+    id: UUID
+    athlete_id: UUID
+    athlete_name: str
+    title: str
+    activity_type_id: UUID | None = None
+    activity_name: str | None = None
+    created_at: datetime
+
+
 def parse_guided_blocks(raw: list[Any]) -> list[dict[str, Any]]:
     if not isinstance(raw, list) or len(raw) == 0:
         raise GuidedWorkoutValidationError("Нужен хотя бы один блок")

@@ -44,6 +44,51 @@ export type GuidedWorkout = {
   activity_type_id?: string | null;
 };
 
+export type GuidedWorkoutDraft = {
+  title: string;
+  source_text: string;
+  blocks: GuidedBlock[];
+  warnings: string[];
+  repaired: boolean;
+};
+
+export type GuidedDraftChatMessage = {
+  role: "user" | "assistant";
+  text: string;
+};
+
+export type GuidedDraftChatResponse = {
+  status: "ask" | "draft";
+  message?: string | null;
+  draft?: GuidedWorkoutDraft | null;
+};
+
+export type CoachGuidedScheduleActivity = {
+  activity_type_id: string;
+  activity_name: string;
+  guided_workout_id?: string | null;
+  guided_title?: string | null;
+};
+
+export type CoachGuidedWorkoutListItem = {
+  id: string;
+  athlete_id: string;
+  athlete_name: string;
+  title: string;
+  activity_type_id?: string | null;
+  activity_name?: string | null;
+  created_at: string;
+};
+
+export type CoachGuidedAssignPayload = {
+  athlete_id: string;
+  title: string;
+  source_text?: string | null;
+  blocks: GuidedBlock[];
+  activity_type_id?: string | null;
+  replace_existing?: boolean;
+};
+
 /** Ready phase until the long start beep. Matches race-start-beeps.mp3 (go at 3.0s). */
 export const GUIDED_PREP_MS = 3000;
 

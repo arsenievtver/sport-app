@@ -118,9 +118,10 @@ class YandexFoundationClient:
         user: str,
         temperature: float = 0.1,
         max_tokens: int = 1500,
+        model: str | None = None,
     ) -> str:
         payload: dict[str, Any] = {
-            "modelUri": self._model_uri("gpt", settings.yandex_gpt_model),
+            "modelUri": self._model_uri("gpt", model or settings.yandex_gpt_model),
             "completionOptions": {
                 "stream": False,
                 "temperature": temperature,

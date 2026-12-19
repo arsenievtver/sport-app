@@ -14,6 +14,7 @@ import {
   CoachInvitePanel,
   CoachSchedulePanel,
   CoachSettings,
+  type CoachSettingsView,
   PwaInstallBanner,
   useAuthSession,
 } from "@sport-app/ui";
@@ -25,7 +26,7 @@ export default function App() {
   const { user, setUser, checking, logout } = useAuthSession("coach");
   const [tab, setTab] = useState<CoachTab>("home");
   const [athleteProfileId, setAthleteProfileId] = useState<string | null>(null);
-  const [settingsView, setSettingsView] = useState<"settings" | "workouts">("settings");
+  const [settingsView, setSettingsView] = useState<CoachSettingsView>("settings");
 
   let content: ReactNode;
 
@@ -90,7 +91,9 @@ export default function App() {
               ? "Пригласить атлета"
               : settingsView === "workouts"
                 ? "Мои тренировки"
-                : "Настройки";
+                : settingsView === "guided"
+                  ? "Ленты тренировок"
+                  : "Настройки";
 
     content = (
       <AppShell

@@ -6,9 +6,16 @@ import type {
   CoachAthleteSessionsResponse,
   CoachAthleteSummary,
   CoachAthleteWeightMeasurementResponse,
+  CoachGuidedAssignPayload,
+  CoachGuidedScheduleActivity,
+  CoachGuidedWorkoutListItem,
   CustomWorkout,
   CustomWorkoutDraft,
   CustomWorkoutUpsertPayload,
+  GuidedDraftChatMessage,
+  GuidedDraftChatResponse,
+  GuidedWorkout,
+  GuidedWorkoutDraft,
   UserResponse,
 } from "@sport-app/shared";
 
@@ -58,6 +65,59 @@ export async function updateCoachCustomWorkout(
 
 export async function deleteCoachCustomWorkout(workoutId: string): Promise<void> {
   await authenticatedFetchOk(`/coach/custom-workouts/${workoutId}`, { method: "DELETE" });
+}
+
+/** Two model calls can run if the first JSON fails the check. */
+const GUIDED_DRAFT_TIMEOUT_MS = 200_000;
+
+export async function fetchCoachGuidedWorkouts(): Promise<CoachGuidedWorkoutListItem[]> {
+  const res = await authenticatedFetchOk("/coach/guided-workouts");
+  return res.json() as Promise<CoachGuidedWorkoutListItem[]>;
+}
+
+export async function draftCoachGuidedWorkoutFromText(
+  text: string,
+  title?: string,
+): Promise<GuidedWorkoutDraft> {
+  const res = await authenticatedFetchOk("/coach/guided-workouts/draft-from-text", {
+    method: "POST",
+    body: JSON.stringify({ text, title: title?.trim() || null }),
+    timeoutMs: GUIDED_DRAFT_TIMEOUT_MS,
+  });
+  return res.json() as Promise<GuidedWorkoutDraft>;
+}
+
+export async function draftCoachGuidedWorkoutChat(
+  messages: GuidedDraftChatMessage[],
+  title?: string,
+): Promise<GuidedDraftChatResponse> {
+  const res = await authenticatedFetchOk("/coach/guided-workouts/draft-chat", {
+    method: "POST",
+    body: JSON.stringify({ messages, title: title?.trim() || null }),
+    timeoutMs: GUIDED_DRAFT_TIMEOUT_MS,
+  });
+  return res.json() as Promise<GuidedDraftChatResponse>;
+}
+
+export async function fetchCoachGuidedActivities(
+  athleteId: string,
+): Promise<CoachGuidedScheduleActivity[]> {
+  const res = await authenticatedFetchOk(`/coach/athletes/${athleteId}/guided-activities`);
+  return res.json() as Promise<CoachGuidedScheduleActivity[]>;
+}
+
+export async function assignCoachGuidedWorkout(
+  payload: CoachGuidedAssignPayload,
+): Promise<GuidedWorkout> {
+  const res = await authenticatedFetchOk("/coach/guided-workouts", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.json() as Promise<GuidedWorkout>;
+}
+
+export async function deleteCoachGuidedWorkout(workoutId: string): Promise<void> {
+  await authenticatedFetchOk(`/coach/guided-workouts/${workoutId}`, { method: "DELETE" });
 }
 
 export async function createManagedAthlete(payload: { display_name: string }): Promise<CoachAthleteSummary> {

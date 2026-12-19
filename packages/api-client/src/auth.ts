@@ -141,17 +141,27 @@ async function ensureValidAccessToken(): Promise<string> {
   }
 }
 
+export type AuthenticatedRequestInit = RequestInit & { timeoutMs?: number };
+
 /** Authenticated fetch: proactive refresh before expiry, retry once on 401. */
-export async function authenticatedFetch(path: string, init: RequestInit = {}): Promise<Response> {
+export async function authenticatedFetch(
+  path: string,
+  init: AuthenticatedRequestInit = {},
+): Promise<Response> {
   const accessToken = await ensureValidAccessToken();
+  const { timeoutMs, ...requestInit } = init;
 
   const doFetch = (token: string) => {
-    const headers = new Headers(init.headers);
+    const headers = new Headers(requestInit.headers);
     headers.set("Authorization", `Bearer ${token}`);
-    if (init.body && !headers.has("Content-Type") && !(init.body instanceof FormData)) {
+    if (requestInit.body && !headers.has("Content-Type") && !(requestInit.body instanceof FormData)) {
       headers.set("Content-Type", "application/json");
     }
-    return fetchWithTimeout(`${getApiBaseUrl()}${path}`, { ...init, headers });
+    return fetchWithTimeout(
+      `${getApiBaseUrl()}${path}`,
+      { ...requestInit, headers },
+      timeoutMs,
+    );
   };
 
   let res = await doFetch(accessToken);
@@ -173,7 +183,10 @@ export async function authenticatedFetch(path: string, init: RequestInit = {}): 
   return res;
 }
 
-export async function authenticatedFetchOk(path: string, init: RequestInit = {}): Promise<Response> {
+export async function authenticatedFetchOk(
+  path: string,
+  init: AuthenticatedRequestInit = {},
+): Promise<Response> {
   const res = await authenticatedFetch(path, init);
   if (!res.ok) throw new Error(await parseError(res));
   return res;

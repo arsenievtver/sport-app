@@ -2,14 +2,17 @@ import { useRef, useState } from "react";
 import { formatPhoneDisplay, resolveMediaUrl, uploadCoachAvatar } from "@sport-app/api-client";
 import type { UserResponse } from "@sport-app/shared";
 
+import { CoachGuidedWorkoutsPanel } from "../workouts/CoachGuidedWorkoutsPanel";
 import { CoachWorkoutsPanel } from "../workouts/CoachWorkoutsPanel";
 import { AvatarCropModal } from "./AvatarCropModal";
+
+export type CoachSettingsView = "settings" | "workouts" | "guided";
 
 interface CoachSettingsProps {
   user: UserResponse;
   onUserUpdated: (user: UserResponse) => void;
   onLogout: () => void;
-  onViewChange?: (view: "settings" | "workouts") => void;
+  onViewChange?: (view: CoachSettingsView) => void;
 }
 
 export function CoachSettings({ user, onUserUpdated, onLogout, onViewChange }: CoachSettingsProps) {
@@ -18,11 +21,16 @@ export function CoachSettings({ user, onUserUpdated, onLogout, onViewChange }: C
   const [cropFile, setCropFile] = useState<File | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
-  const [view, setView] = useState<"settings" | "workouts">("settings");
+  const [view, setView] = useState<CoachSettingsView>("settings");
 
   const openWorkouts = () => {
     setView("workouts");
     onViewChange?.("workouts");
+  };
+
+  const openGuided = () => {
+    setView("guided");
+    onViewChange?.("guided");
   };
 
   const backToSettings = () => {
@@ -32,6 +40,10 @@ export function CoachSettings({ user, onUserUpdated, onLogout, onViewChange }: C
 
   if (view === "workouts") {
     return <CoachWorkoutsPanel onBack={backToSettings} />;
+  }
+
+  if (view === "guided") {
+    return <CoachGuidedWorkoutsPanel onBack={backToSettings} />;
   }
 
   const displayName = profile?.display_name ?? "Тренер";
@@ -112,6 +124,13 @@ export function CoachSettings({ user, onUserUpdated, onLogout, onViewChange }: C
       <section className="settings-section glass glass--panel">
         <button type="button" className="settings-nav-row" onClick={openWorkouts}>
           <span className="settings-section__title">Мои тренировки</span>
+          <span className="settings-nav-row__chevron" aria-hidden="true" />
+        </button>
+      </section>
+
+      <section className="settings-section glass glass--panel">
+        <button type="button" className="settings-nav-row" onClick={openGuided}>
+          <span className="settings-section__title">Ленты тренировок</span>
           <span className="settings-nav-row__chevron" aria-hidden="true" />
         </button>
       </section>
