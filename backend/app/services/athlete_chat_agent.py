@@ -7,12 +7,9 @@ from typing import Protocol
 
 from app.models.user import AthleteProfile
 from app.services.athlete_chat_tools import AthleteToolRegistry
+from app.services.deepseek_chat import DeepSeekChatClient, DeepSeekChatError
 from app.services.llm_chat import LlmChatResult, LlmMessage, LlmToolCall, LlmToolSpec
-from app.services.yandex_foundation import (
-    YandexFoundationClient,
-    YandexFoundationError,
-    _parse_tool_protocol_text,
-)
+from app.services.yandex_foundation import _parse_tool_protocol_text
 
 logger = logging.getLogger(__name__)
 
@@ -39,9 +36,9 @@ ATHLETE_CHAT_SYSTEM_PROMPT = (
 
 ANSWER_NUDGE = (
     "CONTEXT with goals/plan is already available. "
-    "If you need more facts, reply with JSON tool_calls. "
-    "Otherwise reply with JSON {\"answer\":\"...\"}: answer the athlete question, "
-    "compare to goals/desired load, give a conclusion and 1-2 next steps. "
+    "If you need more facts, call the tools yourself. "
+    "Otherwise answer the athlete question, compare to goals/desired load, "
+    "give a conclusion and 1-2 next steps. "
     "Never tell the user to use tools."
 )
 
@@ -74,7 +71,7 @@ class AthleteChatAgent:
         system_prompt: str = ATHLETE_CHAT_SYSTEM_PROMPT,
     ) -> None:
         self.registry = registry
-        self.llm = llm or YandexFoundationClient()
+        self.llm = llm or DeepSeekChatClient()
         self.max_tool_iterations = max_tool_iterations
         self.system_prompt = system_prompt
 
@@ -84,9 +81,7 @@ class AthleteChatAgent:
         history: list[LlmMessage],
     ) -> str:
         if not self.llm.is_configured():
-            raise AthleteChatAgentError(
-                "AI не настроен: задайте YANDEX_AI_API_KEY и YANDEX_AI_FOLDER_ID"
-            )
+            raise AthleteChatAgentError("AI не настроен: задайте DEEPSEEK_API_KEY")
 
         baseline = await self._load_baseline_context(profile)
         messages: list[LlmMessage] = [
@@ -111,7 +106,7 @@ class AthleteChatAgent:
                     tools,
                     known_tool_names=known_names,
                 )
-            except YandexFoundationError as exc:
+            except DeepSeekChatError as exc:
                 raise AthleteChatAgentError(str(exc)) from exc
 
             result = self._coerce_tool_calls(result, known_names)
@@ -171,7 +166,7 @@ class AthleteChatAgent:
                 tools=[],
                 known_tool_names=known_names,
             )
-        except YandexFoundationError as exc:
+        except DeepSeekChatError as exc:
             raise AthleteChatAgentError(str(exc)) from exc
         answer = (result.content or "").strip()
         if not answer:

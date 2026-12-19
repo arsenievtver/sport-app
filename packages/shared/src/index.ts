@@ -16,5 +16,6 @@ export * from "./meals";
 export * from "./meal-catalog";
 export * from "./activity-compendium";
 export * from "./athlete-chat";
+export * from "./coach-chat";
 export * from "./push";
 export * from "./guided-workout";

@@ -197,3 +197,13 @@ export function BottomNavIconAdd() {
     </>
   ));
 }
+
+export function BottomNavIconAssistant() {
+  return bottomNavIcon("bottom-nav__icon", (
+    <>
+      <path d="M12 3.5 13.2 8.1 17.8 9.3 13.2 10.5 12 15.1 10.8 10.5 6.2 9.3 10.8 8.1Z" />
+      <path d="M18.2 14.2 18.8 16.2 20.8 16.8 18.8 17.4 18.2 19.4 17.6 17.4 15.6 16.8 17.6 16.2Z" />
+      <path d="M6.4 15.4 6.8 16.7 8.1 17.1 6.8 17.5 6.4 18.8 6 17.5 4.7 17.1 6 16.7Z" />
+    </>
+  ));
+}

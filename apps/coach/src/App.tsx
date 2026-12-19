@@ -4,14 +4,14 @@ import {
   AppShell,
   AuthScreen,
   BottomNav,
+  BottomNavIconAssistant,
   BottomNavIconAthletes,
   BottomNavIconHome,
-  BottomNavIconInvite,
   BottomNavIconSchedule,
   BottomNavIconSettings,
   CoachAthletesPanel,
+  CoachChatPanel,
   CoachHomePanel,
-  CoachInvitePanel,
   CoachSchedulePanel,
   CoachSettings,
   type CoachSettingsView,
@@ -20,13 +20,15 @@ import {
 } from "@sport-app/ui";
 import { getAthleteAppUrl } from "./athlete-app-url";
 
-type CoachTab = "home" | "schedule" | "athletes" | "invite" | "settings";
+type CoachTab = "home" | "schedule" | "athletes" | "settings";
 
 export default function App() {
   const { user, setUser, checking, logout } = useAuthSession("coach");
   const [tab, setTab] = useState<CoachTab>("home");
   const [athleteProfileId, setAthleteProfileId] = useState<string | null>(null);
   const [settingsView, setSettingsView] = useState<CoachSettingsView>("settings");
+  const [assistantOpen, setAssistantOpen] = useState(false);
+  const [chatResetKey, setChatResetKey] = useState(0);
 
   let content: ReactNode;
 
@@ -51,7 +53,6 @@ export default function App() {
     );
   } else {
     const coachName = user.coach_profile?.display_name ?? ROLE_LABELS.coach;
-    const inviteCode = user.coach_profile?.invite_code;
     const navItems = [
       {
         id: "home",
@@ -69,52 +70,72 @@ export default function App() {
         icon: <BottomNavIconAthletes />,
       },
       {
-        id: "invite",
-        label: "Пригласить",
-        icon: <BottomNavIconInvite />,
-      },
-      {
         id: "settings",
         label: "Настройки",
         icon: <BottomNavIconSettings />,
       },
     ];
 
-    const title =
-      tab === "home"
+    const title = assistantOpen
+      ? "Помощник"
+      : tab === "home"
         ? `Привет, ${coachName}!`
         : tab === "schedule"
           ? "Расписание"
           : tab === "athletes"
             ? "Атлеты"
-            : tab === "invite"
-              ? "Пригласить атлета"
-              : settingsView === "workouts"
-                ? "Мои тренировки"
-                : settingsView === "guided"
-                  ? "Ленты тренировок"
+            : settingsView === "workouts"
+              ? "Мои тренировки"
+              : settingsView === "guided"
+                ? "Ленты тренировок"
+                : settingsView === "invite"
+                  ? "Пригласить атлета"
                   : "Настройки";
 
     content = (
       <AppShell
         title={title}
-        contentKey={tab}
-        className={tab === "schedule" ? "app-shell--schedule-landscape" : undefined}
+        contentKey={assistantOpen ? `assistant-${chatResetKey}` : tab}
+        className={tab === "schedule" && !assistantOpen ? "app-shell--schedule-landscape" : undefined}
+        headerEnd={
+          assistantOpen ? (
+            <button
+              type="button"
+              className="coach-chat__clear"
+              onClick={() => setChatResetKey((value) => value + 1)}
+            >
+              Очистить
+            </button>
+          ) : undefined
+        }
         bottomNav={
           <BottomNav
             items={navItems}
             activeId={tab}
             onChange={(id) => {
               const next = id as CoachTab;
+              setAssistantOpen(false);
               setTab(next);
               if (next !== "settings") {
                 setSettingsView("settings");
               }
             }}
+            action={{
+              id: "assistant",
+              label: "Помощник",
+              icon: <BottomNavIconAssistant />,
+              active: assistantOpen,
+              onClick: () => {
+                setAssistantOpen((open) => !open);
+                setSettingsView("settings");
+              },
+            }}
           />
         }
       >
-        {tab === "home" ? (
+        {assistantOpen ? (
+          <CoachChatPanel key={chatResetKey} />
+        ) : tab === "home" ? (
           <CoachHomePanel
             onOpenAthlete={(athleteId) => {
               setAthleteProfileId(athleteId);
@@ -128,19 +149,10 @@ export default function App() {
             initialProfileId={athleteProfileId}
             onInitialProfileHandled={() => setAthleteProfileId(null)}
           />
-        ) : tab === "invite" ? (
-          inviteCode ? (
-            <CoachInvitePanel
-              inviteCode={inviteCode}
-              coachName={coachName}
-              athleteAppBaseUrl={getAthleteAppUrl()}
-            />
-          ) : (
-            <p className="text-muted">Код приглашения недоступен. Обратись к администратору.</p>
-          )
         ) : (
           <CoachSettings
             user={user}
+            athleteAppBaseUrl={getAthleteAppUrl()}
             onUserUpdated={setUser}
             onLogout={logout}
             onViewChange={setSettingsView}

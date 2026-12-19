@@ -13,6 +13,7 @@ export {
 export * from "./admin";
 export * from "./athlete";
 export * from "./athlete-chat";
+export * from "./coach-chat";
 export * from "./coach";
 export * from "./schedule";
 export * from "./whoop";

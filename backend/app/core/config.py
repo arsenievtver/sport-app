@@ -73,11 +73,18 @@ class Settings(BaseSettings):
 
     # Bearer for the Cursor MCP that writes guided workouts on this server.
     guided_workout_mcp_token: str | None = None
+    # Coach profile this MCP token may see. Empty means MCP routes stay closed.
+    guided_workout_mcp_coach_id: str | None = None
+    # Coach and athlete assistant chats. Workout drafts stay on Yandex.
+    deepseek_api_key: str | None = None
+    deepseek_model: str = "deepseek-flash"
 
     @field_validator(
         "vapid_public_key",
         "vapid_private_key",
         "guided_workout_mcp_token",
+        "guided_workout_mcp_coach_id",
+        "deepseek_api_key",
         mode="before",
     )
     @classmethod

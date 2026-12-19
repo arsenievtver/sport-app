@@ -2,20 +2,28 @@ import { useRef, useState } from "react";
 import { formatPhoneDisplay, resolveMediaUrl, uploadCoachAvatar } from "@sport-app/api-client";
 import type { UserResponse } from "@sport-app/shared";
 
+import { CoachInvitePanel } from "../invite/CoachInvitePanel";
 import { CoachGuidedWorkoutsPanel } from "../workouts/CoachGuidedWorkoutsPanel";
 import { CoachWorkoutsPanel } from "../workouts/CoachWorkoutsPanel";
 import { AvatarCropModal } from "./AvatarCropModal";
 
-export type CoachSettingsView = "settings" | "workouts" | "guided";
+export type CoachSettingsView = "settings" | "workouts" | "guided" | "invite";
 
 interface CoachSettingsProps {
   user: UserResponse;
+  athleteAppBaseUrl: string;
   onUserUpdated: (user: UserResponse) => void;
   onLogout: () => void;
   onViewChange?: (view: CoachSettingsView) => void;
 }
 
-export function CoachSettings({ user, onUserUpdated, onLogout, onViewChange }: CoachSettingsProps) {
+export function CoachSettings({
+  user,
+  athleteAppBaseUrl,
+  onUserUpdated,
+  onLogout,
+  onViewChange,
+}: CoachSettingsProps) {
   const profile = user.coach_profile;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [cropFile, setCropFile] = useState<File | null>(null);
@@ -33,6 +41,11 @@ export function CoachSettings({ user, onUserUpdated, onLogout, onViewChange }: C
     onViewChange?.("guided");
   };
 
+  const openInvite = () => {
+    setView("invite");
+    onViewChange?.("invite");
+  };
+
   const backToSettings = () => {
     setView("settings");
     onViewChange?.("settings");
@@ -44,6 +57,28 @@ export function CoachSettings({ user, onUserUpdated, onLogout, onViewChange }: C
 
   if (view === "guided") {
     return <CoachGuidedWorkoutsPanel onBack={backToSettings} />;
+  }
+
+  if (view === "invite") {
+    const inviteCode = profile?.invite_code;
+    if (!inviteCode) {
+      return (
+        <div className="invite-page">
+          <button type="button" className="coach-workouts__back text-secondary" onClick={backToSettings}>
+            ← Назад
+          </button>
+          <p className="text-muted">Код приглашения недоступен. Обратись к администратору.</p>
+        </div>
+      );
+    }
+    return (
+      <CoachInvitePanel
+        inviteCode={inviteCode}
+        coachName={profile?.display_name ?? "Тренер"}
+        athleteAppBaseUrl={athleteAppBaseUrl}
+        onBack={backToSettings}
+      />
+    );
   }
 
   const displayName = profile?.display_name ?? "Тренер";
@@ -119,6 +154,13 @@ export function CoachSettings({ user, onUserUpdated, onLogout, onViewChange }: C
             </div>
           ) : null}
         </div>
+      </section>
+
+      <section className="settings-section glass glass--panel">
+        <button type="button" className="settings-nav-row" onClick={openInvite}>
+          <span className="settings-section__title">Пригласить атлета</span>
+          <span className="settings-nav-row__chevron" aria-hidden="true" />
+        </button>
       </section>
 
       <section className="settings-section glass glass--panel">

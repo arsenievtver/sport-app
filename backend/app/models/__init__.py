@@ -18,6 +18,7 @@ from app.models.coach_workout_interval import CoachWorkoutInterval
 from app.models.athlete_weight import AthleteWeightEntry
 from app.models.guided_workout import AthleteGuidedWorkout
 from app.models.athlete_ai_chat import AthleteAiChatMessage, AthleteAiChatThread
+from app.models.coach_ai_chat import CoachAiChatMessage, CoachAiChatThread
 from app.models.food_name_translation import FoodNameTranslation
 from app.models.logmeal_dish_catalog import LogMealCatalogSync, LogMealDishCatalog
 from app.models.meal_entry import AthleteMealEntry
@@ -40,6 +41,8 @@ __all__ = [
     "AthleteMealEntry",
     "AthleteAiChatThread",
     "AthleteAiChatMessage",
+    "CoachAiChatThread",
+    "CoachAiChatMessage",
     "FoodNameTranslation",
     "LogMealDishCatalog",
     "LogMealCatalogSync",

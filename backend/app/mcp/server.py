@@ -1,8 +1,11 @@
-"""Cursor MCP. Talks to the sport-app API, not to a local database.
+"""sport-app MCP. Talks to the sport-app API, not to a local database.
 
 SPORT_APP_API_URL defaults to the working site.
 SPORT_APP_MCP_TOKEN is loaded from .cursor/mcp.env by scripts/guided-workout-mcp.sh.
 The same token must be GUIDED_WORKOUT_MCP_TOKEN on the server.
+The server also needs GUIDED_WORKOUT_MCP_COACH_ID of the coach this token may see.
+
+Default transport is stdio. Pass --http to serve Streamable HTTP on 127.0.0.1:8765/mcp.
 """
 
 from __future__ import annotations
@@ -16,35 +19,24 @@ from typing import Any
 import httpx
 from mcp.server.mcpserver import MCPServer
 
-from app.schemas.guided_workout import GuidedBlock
-
 logger = logging.getLogger(__name__)
 
 INSTRUCTIONS = """
-Тренировки пишутся на сервер sport-app (рабочий сайт), не в локальную базу.
-Сначала list_athletes, потом list_schedule — там имя вида, MET и ккал.
-Ленту пиши create_guided_workout и крепи к этому имени через activity
-или attach_guided_workout. Калории считает вид в расписании, не лента.
-Интервал идёт сам. Силовая ждёт отметку подхода.
-Открытый блок идёт, пока атлет не скажет «готово».
-Отдых, который тренер не написал, задай явно.
-Не выдумывай вес или повторы.
-cue раунда — фраза тренера целиком, без сжатия смысла.
-Полный текст клади ещё и в source_text.
-""".strip()
-
-CREATE_DESCRIPTION = """
-Записать атлету тренировку на сервере.
-athlete — id, телефон или часть имени.
-Если имя неоднозначно, вернётся список и запись не создастся.
-kind=interval: work_sec, затем rest_sec, на каждый раунд в rounds.
-У раунда своя cue. midpoint_cue — фраза на середине раунда.
-kind=sets: атлет отмечает подход сам.
-sets — reps, load_kg, note. rest_sec после каждого подхода.
-kind=open: без таймера, пока атлет не нажмёт «готово».
-Если тренер не написал отдых: мешок 60, база 120, пресс 60.
-activity — имя вида из расписания, например бокс.
-Тогда лента открывается с главной. MET и ккал остаются у вида.
+Ты помощник одного тренера sport-app. Видишь только его клиентов.
+Сначала list_athletes или get_week_schedule. Время всегда ЧЧ:ММ, например 09:00.
+day_of_week: 0 понедельник.
+«Кто на этой неделе» — get_week_schedule, смотри occupied.
+«Начисли 8» — add_sessions, это занятия, не деньги.
+«Перенеси Петю со среды 19:00 на четверг 18:00» — сначала неделя, потом move_week_slot.
+«Собери ленту и повесь на слот» — create_guided_workout с activity этого слота.
+Если такого слота ещё нет — сначала set_week_slot. Если слот уже стоит, расписание не меняй.
+Лента и вид тренировки — разные вещи. Калории считает вид в расписании, не лента.
+Баланс — оставшиеся занятия, не деньги. Начисление: add_sessions.
+Отмена одной даты: cancel_week_slot. clear_template_slot снимает постоянный слот.
+Любая запись сначала без confirm: инструмент вернёт превью. Покажи его тренеру.
+Пиши с confirm=true только после явного «да».
+Не выдумывай вес, повторы и чужих атлетов.
+Если имя неоднозначно, уточни, не выбирай сам.
 """.strip()
 
 mcp = MCPServer(
@@ -58,10 +50,6 @@ def _json(payload: dict[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
 
-def _blocks(blocks: list[GuidedBlock]) -> list[dict[str, Any]]:
-    return [block.model_dump(mode="json", exclude_none=True) for block in blocks]
-
-
 def _config() -> tuple[str, str] | str:
     base = os.environ.get("SPORT_APP_API_URL", "https://my.athlete-app.ru/api/v1").strip().rstrip("/")
     token = os.environ.get("SPORT_APP_MCP_TOKEN", "").strip()
@@ -70,7 +58,7 @@ def _config() -> tuple[str, str] | str:
     return base, token
 
 
-async def _call(method: str, path: str, body: dict[str, Any] | None = None) -> str:
+async def _call_tool(name: str, arguments: dict[str, Any] | None = None) -> str:
     configured = _config()
     if isinstance(configured, str):
         return _json({"ok": False, "error": configured})
@@ -81,7 +69,7 @@ async def _call(method: str, path: str, body: dict[str, Any] | None = None) -> s
             headers={"Authorization": f"Bearer {token}"},
             timeout=30,
         ) as client:
-            response = await client.request(method, path, json=body)
+            response = await client.post(f"/mcp/tools/{name}", json=arguments or {})
     except httpx.HTTPError as exc:
         logger.exception("mcp request failed")
         return _json({"ok": False, "error": f"Сервер недоступен: {exc}"})
@@ -97,163 +85,294 @@ async def _call(method: str, path: str, body: dict[str, Any] | None = None) -> s
     return _json({"ok": True, "result": payload})
 
 
-@mcp.tool(
-    description="Атлеты на сервере: id, имя, телефон. Пустой query — все.",
-)
+@mcp.tool(description="Клиенты этого тренера: id, имя, баланс занятий. query — часть имени.")
 async def list_athletes(query: str = "") -> str:
-    path = "/mcp/athletes"
-    cleaned = query.strip()
-    if cleaned:
-        path = f"/mcp/athletes?{httpx.QueryParams({'query': cleaned})}"
-    return await _call("GET", path)
+    return await _call_tool("list_athletes", {"query": query})
 
 
-@mcp.tool(description=CREATE_DESCRIPTION)
-async def create_guided_workout(
-    athlete: str,
-    title: str,
-    blocks: list[GuidedBlock],
-    source_text: str = "",
-    activity: str = "",
-) -> str:
-    return await _call(
-        "POST",
-        "/mcp/guided-workouts",
-        {
-            "athlete": athlete,
-            "title": title,
-            "source_text": source_text,
-            "blocks": _blocks(blocks),
-            "activity": activity,
-        },
-    )
+@mcp.tool(description="Карточка клиента: баланс, цели, данные профиля.")
+async def get_athlete(athlete: str) -> str:
+    return await _call_tool("get_athlete", {"athlete": athlete})
 
 
-@mcp.tool(description="Виды тренировок справочника: id, имя, MET. query — часть названия.")
-async def search_activities(query: str = "", athlete: str = "") -> str:
-    params: dict[str, str] = {}
-    if query.strip():
-        params["query"] = query.strip()
-    if athlete.strip():
-        params["athlete"] = athlete.strip()
-    path = "/mcp/activities"
-    if params:
-        path = f"/mcp/activities?{httpx.QueryParams(params)}"
-    return await _call("GET", path)
+@mcp.tool(description="Баланс занятий и активные пакеты. Это занятия, не деньги.")
+async def get_session_balance(athlete: str) -> str:
+    return await _call_tool("get_session_balance", {"athlete": athlete})
+
+
+@mcp.tool(description="Начисления и списания занятий за месяц.")
+async def list_session_history(athlete: str, year: int = 0, month: int = 0) -> str:
+    args: dict[str, Any] = {"athlete": athlete}
+    if year:
+        args["year"] = year
+    if month:
+        args["month"] = month
+    return await _call_tool("list_session_history", args)
 
 
 @mcp.tool(
     description=(
-        "Поставить вид на уже занятый слот. day_of_week: 0 понедельник … 6 воскресенье."
-    ),
+        "Кто на этой неделе: occupied и сетка. date — ГГГГ-ММ-ДД, пусто — текущая неделя."
+    )
 )
-async def assign_schedule_activity(
+async def get_week_schedule(date: str = "") -> str:
+    return await _call_tool("get_week_schedule", {"date": date})
+
+
+@mcp.tool(description="Шаблон недели. day_of_week 0 = понедельник.")
+async def get_template_schedule() -> str:
+    return await _call_tool("get_template_schedule", {})
+
+
+@mcp.tool(description="Виды тренировок: id, имя, MET.")
+async def search_activities(query: str = "") -> str:
+    return await _call_tool("search_activities", {"query": query})
+
+
+@mcp.tool(description="Ленты тренировок. athlete можно не указывать.")
+async def list_guided_workouts(athlete: str = "") -> str:
+    return await _call_tool("list_guided_workouts", {"athlete": athlete})
+
+
+@mcp.tool(description="Полная лента по id.")
+async def get_guided_workout(workout_id: str) -> str:
+    return await _call_tool("get_guided_workout", {"workout_id": workout_id})
+
+
+@mcp.tool(description="Динамика веса клиента.")
+async def get_weight_dynamics(athlete: str) -> str:
+    return await _call_tool("get_weight_dynamics", {"athlete": athlete})
+
+
+@mcp.tool(description="Поставить клиента в шаблон. Без confirm=true только превью.")
+async def set_template_slot(
     athlete: str,
     day_of_week: int,
     start_time: str,
-    activity_id: str,
+    activity: str,
+    confirm: bool = False,
 ) -> str:
-    return await _call(
-        "POST",
-        "/mcp/schedule/activity",
+    return await _call_tool(
+        "set_template_slot",
         {
             "athlete": athlete,
             "day_of_week": day_of_week,
             "start_time": start_time,
-            "activity_id": activity_id,
+            "activity": activity,
+            "confirm": confirm,
+        },
+    )
+
+
+@mcp.tool(description="Снять слот шаблона. Без confirm=true только превью.")
+async def clear_template_slot(day_of_week: int, start_time: str, confirm: bool = False) -> str:
+    return await _call_tool(
+        "clear_template_slot",
+        {"day_of_week": day_of_week, "start_time": start_time, "confirm": confirm},
+    )
+
+
+@mcp.tool(description="Поставить клиента на одну дату. Без confirm=true только превью.")
+async def set_week_slot(
+    athlete: str,
+    occurrence_date: str,
+    start_time: str,
+    activity: str,
+    confirm: bool = False,
+) -> str:
+    return await _call_tool(
+        "set_week_slot",
+        {
+            "athlete": athlete,
+            "occurrence_date": occurrence_date,
+            "start_time": start_time,
+            "activity": activity,
+            "confirm": confirm,
+        },
+    )
+
+
+@mcp.tool(description="Отменить занятие на одну дату. Без confirm=true только превью.")
+async def cancel_week_slot(occurrence_date: str, start_time: str, confirm: bool = False) -> str:
+    return await _call_tool(
+        "cancel_week_slot",
+        {"occurrence_date": occurrence_date, "start_time": start_time, "confirm": confirm},
+    )
+
+
+@mcp.tool(
+    description=(
+        "Перенести занятие недели. Сначала найди слот в get_week_schedule. "
+        "Даты ГГГГ-ММ-ДД, время ЧЧ:ММ. Без confirm=true только превью."
+    )
+)
+async def move_week_slot(
+    from_date: str,
+    from_time: str,
+    to_date: str,
+    to_time: str,
+    confirm: bool = False,
+) -> str:
+    return await _call_tool(
+        "move_week_slot",
+        {
+            "from_date": from_date,
+            "from_time": from_time,
+            "to_date": to_date,
+            "to_time": to_time,
+            "confirm": confirm,
+        },
+    )
+
+
+@mcp.tool(description="Засчитать слот и списать занятие. Без confirm=true только превью.")
+async def complete_schedule_slot(
+    athlete: str,
+    occurrence_date: str,
+    start_time: str,
+    activity: str,
+    effort: int = 5,
+    confirm: bool = False,
+) -> str:
+    return await _call_tool(
+        "complete_schedule_slot",
+        {
+            "athlete": athlete,
+            "occurrence_date": occurrence_date,
+            "start_time": start_time,
+            "activity": activity,
+            "effort": effort,
+            "confirm": confirm,
         },
     )
 
 
 @mcp.tool(
-    description="Засчитать слот в журнал: дата ГГГГ-ММ-ДД, время, activity_id, effort 1–10.",
+    description=(
+        "Начислить занятия на баланс. «Начисли 8» значит count=8. "
+        "Без confirm=true только превью."
+    )
 )
-async def complete_schedule_slot(
+async def add_sessions(athlete: str, count: int, confirm: bool = False) -> str:
+    return await _call_tool(
+        "add_sessions",
+        {"athlete": athlete, "count": count, "confirm": confirm},
+    )
+
+
+@mcp.tool(description="Списать одно занятие вручную. Без confirm=true только превью.")
+async def complete_session(athlete: str, confirm: bool = False) -> str:
+    return await _call_tool("complete_session", {"athlete": athlete, "confirm": confirm})
+
+
+@mcp.tool(
+    description=(
+        "Собрать ленту. blocks: kind interval|sets|open, title, cue. "
+        "Не выдумывай вес и повторы. На слот вешается отдельно через set_week_slot. "
+        "Без confirm=true только превью."
+    )
+)
+async def create_guided_workout(
     athlete: str,
-    occurrence_date: str,
-    start_time: str,
-    activity_id: str,
-    effort: int = 5,
+    title: str,
+    blocks: list[dict[str, Any]],
+    source_text: str = "",
+    activity: str = "",
+    confirm: bool = False,
 ) -> str:
-    return await _call(
-        "POST",
-        "/mcp/schedule/complete-slot",
+    return await _call_tool(
+        "create_guided_workout",
         {
             "athlete": athlete,
-            "occurrence_date": occurrence_date,
-            "start_time": start_time,
-            "activity_id": activity_id,
-            "effort": effort,
+            "title": title,
+            "blocks": blocks,
+            "source_text": source_text,
+            "activity": activity,
+            "confirm": confirm,
         },
     )
 
 
-@mcp.tool(description="Поменять усилие у уже засчитанного слота: дата, время, effort 1–10.")
-async def update_schedule_slot_effort(
-    athlete: str,
-    occurrence_date: str,
-    start_time: str,
-    effort: int,
-) -> str:
-    return await _call(
-        "POST",
-        "/mcp/schedule/slot-effort",
-        {
-            "athlete": athlete,
-            "occurrence_date": occurrence_date,
-            "start_time": start_time,
-            "effort": effort,
-        },
-    )
-
-
-@mcp.tool(description="Расписание атлета: вид, MET, ккал и id ленты, если она прикреплена.")
-async def list_schedule(athlete: str, days: int = 14) -> str:
-    params = httpx.QueryParams({"athlete": athlete, "days": str(days)})
-    return await _call("GET", f"/mcp/schedule?{params}")
-
-
-@mcp.tool(description="Прикрепить готовую ленту к виду из расписания. activity — имя или id.")
-async def attach_guided_workout(workout_id: str, activity: str) -> str:
-    return await _call(
-        "POST",
-        f"/mcp/guided-workouts/{workout_id}/activity",
-        {"activity": activity},
-    )
-
-
-@mcp.tool(description="Тренировки атлета на сервере: id, название и названия блоков.")
-async def list_guided_workouts(athlete: str) -> str:
-    params = httpx.QueryParams({"athlete": athlete})
-    return await _call("GET", f"/mcp/guided-workouts?{params}")
-
-
-@mcp.tool(description="Полная тренировка на сервере по id.")
-async def get_guided_workout(workout_id: str) -> str:
-    return await _call("GET", f"/mcp/guided-workouts/{workout_id}")
-
-
-@mcp.tool(description="Заменить название, текст и блоки тренировки на сервере.")
+@mcp.tool(description="Заменить ленту. Без confirm=true только превью.")
 async def replace_guided_workout(
     workout_id: str,
     title: str,
-    blocks: list[GuidedBlock],
+    blocks: list[dict[str, Any]],
     source_text: str = "",
+    confirm: bool = False,
 ) -> str:
-    return await _call(
-        "PUT",
-        f"/mcp/guided-workouts/{workout_id}",
-        {"title": title, "source_text": source_text, "blocks": _blocks(blocks)},
+    return await _call_tool(
+        "replace_guided_workout",
+        {
+            "workout_id": workout_id,
+            "title": title,
+            "blocks": blocks,
+            "source_text": source_text,
+            "confirm": confirm,
+        },
     )
 
 
-@mcp.tool(description="Удалить тренировку на сервере по id.")
-async def delete_guided_workout(workout_id: str) -> str:
-    return await _call("DELETE", f"/mcp/guided-workouts/{workout_id}")
+@mcp.tool(description="Удалить ленту. Без confirm=true только превью.")
+async def delete_guided_workout(workout_id: str, confirm: bool = False) -> str:
+    return await _call_tool("delete_guided_workout", {"workout_id": workout_id, "confirm": confirm})
+
+
+@mcp.tool(description="Записать вес клиента. Без confirm=true только превью.")
+async def add_weight(athlete: str, weight_kg: float, confirm: bool = False) -> str:
+    return await _call_tool(
+        "add_weight",
+        {"athlete": athlete, "weight_kg": weight_kg, "confirm": confirm},
+    )
+
+
+def _authorized(scope_headers: list[tuple[bytes, bytes]], expected: str) -> bool:
+    presented = ""
+    for key, value in scope_headers:
+        if key == b"authorization":
+            presented = value.decode().strip()
+            break
+    prefix = "Bearer "
+    if not presented.startswith(prefix):
+        return False
+    token = presented[len(prefix) :].strip()
+    if len(token) != len(expected):
+        return False
+    import secrets
+
+    return secrets.compare_digest(token, expected)
+
+
+def _run_http() -> None:
+    import uvicorn
+
+    token = os.environ.get("SPORT_APP_MCP_TOKEN", "").strip()
+    if not token:
+        raise SystemExit("Нет SPORT_APP_MCP_TOKEN")
+    inner = mcp.streamable_http_app(streamable_http_path="/mcp", stateless_http=True)
+
+    async def app(scope, receive, send):  # type: ignore[no-untyped-def]
+        if scope["type"] == "http" and not _authorized(scope.get("headers") or [], token):
+            body = b'{"ok":false,"error":"Unauthorized"}'
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 401,
+                    "headers": [(b"content-type", b"application/json")],
+                }
+            )
+            await send({"type": "http.response.body", "body": body})
+            return
+        await inner(scope, receive, send)
+
+    uvicorn.run(app, host="127.0.0.1", port=8765, log_level="warning")
 
 
 def main() -> None:
     logging.basicConfig(level=logging.WARNING, stream=sys.stderr)
+    if "--http" in sys.argv:
+        _run_http()
+        return
     mcp.run(transport="stdio")
 
 

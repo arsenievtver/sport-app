@@ -8,11 +8,17 @@ interface CoachInvitePanelProps {
   inviteCode: string;
   coachName: string;
   athleteAppBaseUrl: string;
+  onBack?: () => void;
 }
 
 const NEW_ATHLETE_VALUE = "";
 
-export function CoachInvitePanel({ inviteCode, coachName, athleteAppBaseUrl }: CoachInvitePanelProps) {
+export function CoachInvitePanel({
+  inviteCode,
+  coachName,
+  athleteAppBaseUrl,
+  onBack,
+}: CoachInvitePanelProps) {
   const [managedAthletes, setManagedAthletes] = useState<CoachAthleteSummary[]>([]);
   const [loadingAthletes, setLoadingAthletes] = useState(true);
   const [selectedAthleteId, setSelectedAthleteId] = useState(NEW_ATHLETE_VALUE);
@@ -127,6 +133,11 @@ export function CoachInvitePanel({ inviteCode, coachName, athleteAppBaseUrl }: C
 
   return (
     <div className="invite-page">
+      {onBack ? (
+        <button type="button" className="coach-workouts__back text-secondary" onClick={onBack}>
+          ← Назад
+        </button>
+      ) : null}
       <p className="invite-page__lead">
         Выбери атлета из списка — ссылка и QR будут персональными. Атлет зарегистрируется и сразу
         привяжется к своему профилю с историей тренировок.

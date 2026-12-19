@@ -2,6 +2,7 @@ export { AppShell, StatusBadge } from "./AppShell";
 export {
   BottomNav,
   BottomNavIconAdd,
+  BottomNavIconAssistant,
   BottomNavIconAthletes,
   BottomNavIconHome,
   BottomNavIconInvite,
@@ -60,6 +61,7 @@ export { AthleteSettings } from "./settings/AthleteSettings";
 export type { AthleteSettingsView } from "./settings/AthleteSettings";
 export { CoachSettings } from "./settings/CoachSettings";
 export type { CoachSettingsView } from "./settings/CoachSettings";
+export { CoachChatPanel } from "./chat/CoachChatPanel";
 export { CoachHomePanel } from "./home/CoachHomePanel";
 export { CircularProgressRing } from "./plan/CircularProgressRing";
 export { AthleteWeekProgressPanel } from "./plan/AthleteWeekProgressPanel";
