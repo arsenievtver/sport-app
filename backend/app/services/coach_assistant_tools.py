@@ -28,6 +28,7 @@ from app.schemas.schedule import (
 from app.services.activity_type import ActivityTypeService
 from app.services.coach import CoachService
 from app.services.coach_guided_workout import CoachGuidedWorkoutService
+from app.services.guided_tape_rules import tape_problems
 from app.services.guided_workout import GuidedWorkoutService, workout_payload
 from app.services.llm_chat import LlmToolSpec
 from app.services.schedule import ScheduleService
@@ -444,8 +445,12 @@ class CoachAssistantTools:
                 description=(
                     "Собрать ленту тренировки для клиента. Фраза «собери ленту бокса». "
                     "blocks: kind interval|sets|open, title, cue. "
-                    "interval: work_sec и rounds[{cue}]. sets: sets[{reps}] без выдуманного веса. "
-                    "open: только title и cue. Не выдумывай вес и повторы. "
+                    "interval: work_sec и rounds[{cue}]. Если тренер написал время, только interval. "
+                    "sets: sets[{reps}] без выдуманного веса. "
+                    "open: только title и cue, и только когда времени нет. "
+                    "Отдых обязателен. Если в source_text нет отдыха, не вызывай инструмент: "
+                    "спроси, сколько ставить таймер отдыха, и допиши ответ в source_text. "
+                    "Не выдумывай вес, повторы и отдых. "
                     "activity — вид из расписания, если ленту нужно открывать с главной. "
                     "Лента сразу принадлежит атлету. Повесить вид на слот отдельно: "
                     "set_week_slot или set_template_slot. Калории считает вид, не лента."
@@ -630,10 +635,12 @@ class CoachAssistantTools:
                 f"Баланс сейчас {row['sessions_balance']}."
             )
         if name == "create_guided_workout":
+            self._checked_tape(args)
             athlete, _ = await self.resolve_athlete(str(args.get("athlete", "")))
             name = athlete.display_name.rstrip(".")
             return f"Записать ленту «{args.get('title')}» для {name}."
         if name == "replace_guided_workout":
+            self._checked_tape(args)
             return f"Заменить ленту {args.get('workout_id')} на «{args.get('title')}»."
         if name == "delete_guided_workout":
             return f"Удалить ленту {args.get('workout_id')}."
@@ -853,9 +860,16 @@ class CoachAssistantTools:
         result = await self.coaches.complete_session(self.coach, athlete.id)
         return {"sessions": result.model_dump(mode="json")}
 
+    def _checked_tape(self, args: dict[str, Any]) -> list[GuidedBlock]:
+        blocks = [GuidedBlock.model_validate(block) for block in (args.get("blocks") or [])]
+        problems = tape_problems(str(args.get("source_text") or ""), blocks)
+        if problems:
+            raise CoachAssistantError(problems[0])
+        return blocks
+
     async def _tool_create_guided_workout(self, args: dict[str, Any]) -> dict[str, Any]:
         athlete, _ = await self.resolve_athlete(str(args.get("athlete", "")))
-        blocks = [GuidedBlock.model_validate(block) for block in (args.get("blocks") or [])]
+        blocks = self._checked_tape(args)
         activity_id = None
         activity_name = str(args.get("activity") or "").strip()
         if activity_name:
@@ -875,7 +889,7 @@ class CoachAssistantTools:
 
     async def _tool_replace_guided_workout(self, args: dict[str, Any]) -> dict[str, Any]:
         row = await self._owned_workout(str(args.get("workout_id", "")))
-        blocks = args.get("blocks") or []
+        blocks = [block.model_dump(mode="json") for block in self._checked_tape(args)]
         replaced = await self.tapes.replace(
             row.id,
             str(args.get("title") or ""),

@@ -24,6 +24,7 @@ from app.schemas.guided_workout import (
     GuidedWorkoutValidationError,
     normalize_guided_workout,
 )
+from app.services.guided_tape_rules import duration_problems, rest_problems
 from app.services.yandex_foundation import YandexFoundationClient, YandexFoundationError
 
 logger = logging.getLogger(__name__)
@@ -60,8 +61,11 @@ SYSTEM_PROMPT = """Ты собираешь тренировку для прил�
 - cue и title — формулировка тренера целиком, не сокращай смысл. Максимум 200 символов.
   Если фраза длиннее, оставь полный смысл в пределах лимита, не выкидывай упражнение.
 - work_sec и rest_sec — целые секунды. 2 минуты = 120, 1.5 минуты = 90.
-- Если тренер не написал отдых: мешок и похожая работа 60, базовые силовые 120, пресс 60.
-  Если отдых написан — бери его.
+- Если тренер написал время, блок interval с work_sec. open только когда времени нет.
+- Отдых обязателен. Если его нет в тексте, не подставляй сам: верни
+  {"problem": "В тексте нет отдыха. Сколько ставить таймер отдыха?"}.
+  Если отдых написан — бери его. Последний блок может быть без отдыха после себя,
+  но между раундами одного блока отдых нужен.
 - Не добавляй упражнения, которых нет в тексте.
 - Не больше 40 блоков, 30 раундов в интервале, 20 подходов.
 - Если из текста нельзя собрать тренировку, верни {"problem": "коротко по-русски, что не хватает"}.
@@ -72,8 +76,9 @@ CHAT_SYSTEM = """Ты помогаешь тренеру собрать трен�
 Если не хватает важного — сколько длится работа, это таймер или подходы, сколько раундов —
 спроси коротко по-русски:
 {"ask": "вопрос тренеру"}
-Спрашивай только то, без чего нельзя собрать блок. Не спрашивай отдых, если его можно
-подставить: мешок 60 сек, базовая сила 120, пресс 60. Один вопрос за раз, можно два коротких.
+Спрашивай только то, без чего нельзя собрать блок. Отдых обязателен: если тренер его
+не написал, спроси «Сколько ставить таймер отдыха?». Не подставляй отдых сам.
+Один вопрос за раз, можно два коротких.
 
 Если данных хватает, верни тренировку:
 {"title": "название", "blocks": [ ... ]}
@@ -89,7 +94,8 @@ CHAT_SYSTEM = """Ты помогаешь тренеру собрать трен�
 Правила:
 - cue и title — слова тренера целиком, не сокращай смысл. Максимум 200 символов.
 - work_sec и rest_sec в секундах. 2 минуты = 120.
-- Не выдумывай упражнения и вес.
+- Если тренер написал время, блок interval с work_sec. open только когда времени нет.
+- Не выдумывай упражнения, вес и отдых.
 - Не больше 40 блоков, 30 раундов, 20 подходов.
 - Если тренер уже ответил на вопрос, не спрашивай то же снова.
 """
@@ -100,7 +106,8 @@ REPAIR_SYSTEM = """Ты чинишь JSON тренировки для прило
 {"title": "...", "blocks": [ ... ]}.
 Если текст нельзя превратить в тренировку — верни
 {"problem": "коротко по-русски, что не так и что тренеру дописать"}.
-Пиши только JSON. Не сокращай фразы тренера и не выдумывай вес или упражнения.
+Пиши только JSON. Не сокращай фразы тренера и не выдумывай вес, упражнения или отдых.
+Если в тексте есть время, блок должен быть interval с work_sec.
 """
 
 
@@ -198,12 +205,6 @@ def draft_from_payload(
 
 def _warnings(source_text: str, blocks: list[GuidedBlock]) -> list[str]:
     warnings: list[str] = []
-    folded = source_text.casefold()
-    mentioned_rest = "отдых" in folded or "rest" in folded
-    if not mentioned_rest and any(block.rest_sec > 0 for block in blocks):
-        warnings.append(
-            "Где отдых не был написан, подставлено обычное время. Проверьте паузы."
-        )
     if any(len(block.cue) >= 200 or len(block.title) >= 200 for block in blocks):
         warnings.append("Одна из фраз упёрлась в лимит длины. Проверьте, что смысл на месте.")
     return warnings
@@ -258,7 +259,11 @@ class GuidedDraftFromTextService:
             raw, source_text=source, title_hint=title_hint
         )
         if draft is not None:
-            return draft
+            try:
+                return self._checked_draft(draft, source)
+            except GuidedWorkoutValidationError as exc:
+                error = str(exc)
+                draft = None
         if problem:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=problem)
 
@@ -292,7 +297,10 @@ class GuidedDraftFromTextService:
 
         parsed = interpret_chat_reply(raw, source_text=source, title_hint=title_hint)
         if parsed is not None:
-            return parsed
+            try:
+                return self._checked_chat(parsed, source)
+            except GuidedWorkoutValidationError:
+                parsed = None
 
         repaired = await self._repair_chat(data, source, title_hint, raw)
         if repaired is not None:
@@ -322,7 +330,35 @@ class GuidedDraftFromTextService:
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=UNAVAILABLE,
             ) from None
-        return interpret_chat_reply(raw, source_text=source, title_hint=title_hint)
+        repaired = interpret_chat_reply(raw, source_text=source, title_hint=title_hint)
+        if repaired is None:
+            return None
+        try:
+            return self._checked_chat(repaired, source)
+        except GuidedWorkoutValidationError as exc:
+            return GuidedDraftChatResponse(status="ask", message=str(exc))
+
+    def _checked_draft(self, draft: GuidedWorkoutDraftResponse, source: str) -> GuidedWorkoutDraftResponse:
+        problems = duration_problems(source, draft.blocks)
+        if problems:
+            raise GuidedWorkoutValidationError(problems[0])
+        rest = rest_problems(source, draft.blocks)
+        if rest:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=rest[0])
+        return draft
+
+    def _checked_chat(
+        self, reply: GuidedDraftChatResponse, source: str
+    ) -> GuidedDraftChatResponse:
+        if reply.draft is None:
+            return reply
+        problems = duration_problems(source, reply.draft.blocks)
+        if problems:
+            raise GuidedWorkoutValidationError(problems[0])
+        rest = rest_problems(source, reply.draft.blocks)
+        if rest:
+            return GuidedDraftChatResponse(status="ask", message=rest[0])
+        return reply
 
     async def _repair(
         self,
@@ -350,7 +386,10 @@ class GuidedDraftFromTextService:
             raw, source_text=source, title_hint=title_hint
         )
         if draft is not None:
-            return draft
+            try:
+                return self._checked_draft(draft, source)
+            except GuidedWorkoutValidationError:
+                return None
         if problem:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=problem)
         return None

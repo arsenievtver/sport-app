@@ -27,7 +27,7 @@ VALID = {
             "title": "Разминка",
             "cue": "Разминка",
             "work_sec": 600,
-            "rest_sec": 0,
+            "rest_sec": 60,
             "rounds": [{"cue": "Разминка"}],
         },
         {
@@ -201,6 +201,18 @@ async def test_chat_ask_does_not_open_draft() -> None:
     assert reply.status == "ask"
     assert reply.message == "Сколько длится раунд на мешке?"
     assert reply.draft is None
+    assert len(model.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_chat_asks_when_rest_is_missing() -> None:
+    model = FakeModel([json.dumps(VALID, ensure_ascii=False)])
+    reply = await GuidedDraftFromTextService(model).chat(
+        _chat("Разминка 10 мин. Мешок 2 раунда по 2 мин.")
+    )
+    assert reply.status == "ask"
+    assert reply.draft is None
+    assert reply.message == "В тексте нет отдыха. Сколько ставить таймер отдыха?"
     assert len(model.calls) == 1
 
 
