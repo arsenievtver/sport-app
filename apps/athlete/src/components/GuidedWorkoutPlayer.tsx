@@ -733,7 +733,7 @@ export function GuidedWorkoutPlayer({
             onPointerLeave={clearUnlockHold}
             onPointerCancel={clearUnlockHold}
           >
-            Экран защищён · удерживайте, чтобы снять
+            Удерживайте, чтобы снять защиту
           </button>
         ) : (
           <>

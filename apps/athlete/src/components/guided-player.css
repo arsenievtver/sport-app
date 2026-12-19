@@ -7,6 +7,8 @@
 
 .guided-player {
   min-height: calc(100dvh - 12rem);
+  min-width: 0;
+  max-width: 100%;
 }
 
 .guided-plan__lead,
@@ -80,6 +82,13 @@
 .guided-player__title {
   font-size: var(--text-lg);
   font-weight: var(--font-semibold);
+  overflow-wrap: anywhere;
+}
+
+.guided-player__cue,
+.guided-player__detail,
+.guided-player__next {
+  overflow-wrap: anywhere;
 }
 
 .guided-player__hero {
@@ -104,10 +113,15 @@
   display: grid;
   gap: var(--space-2);
   margin-top: auto;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .guided-player__unlock {
   min-height: 3.25rem;
+  max-width: 100%;
+  min-width: 0;
+  white-space: normal;
   user-select: none;
   touch-action: none;
 }
