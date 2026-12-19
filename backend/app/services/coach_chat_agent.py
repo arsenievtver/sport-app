@@ -8,6 +8,7 @@ import re
 from typing import Any
 
 from app.models.user import CoachProfile
+from app.services.coach_app_guide import COACH_APP_GUIDE
 from app.services.coach_assistant_tools import WRITE_TOOLS, CoachAssistantTools
 from app.services.deepseek_chat import DeepSeekChatClient, DeepSeekChatError
 from app.services.llm_chat import LlmMessage, LlmToolSpec
@@ -34,6 +35,11 @@ COACH_CHAT_SYSTEM_PROMPT = (
     "open только когда времени нет. Отдых обязателен. "
     "Если отдыха нет в тексте, не записывай ленту и спроси, сколько ставить таймер отдыха. "
     "После ответа допиши отдых в source_text. "
+    "Сначала пойми, чего хочет тренер: узнать данные, сделать действие или понять, как это сделать в приложении. "
+    "Если цель неясна, задай один короткий вопрос и предложи варианты. "
+    "Если спрашивает, как пользоваться кабинетом, разжуй по шагам: какой раздел, какая кнопка, что получится. "
+    "Если то же действие ты умеешь сделать сам, в конце предложи сделать это за него. "
+    "Не обещай того, чего нет среди инструментов: ссылку и QR приглашения тренер берёт сам в настройках. "
     "Не проси тренера вызывать инструменты."
 )
 
@@ -155,6 +161,7 @@ class CoachChatAgent:
         baseline = await self._load_baseline()
         messages: list[LlmMessage] = [
             LlmMessage(role="system", content=COACH_CHAT_SYSTEM_PROMPT),
+            LlmMessage(role="system", content=COACH_APP_GUIDE),
             LlmMessage(role="system", content=f"CONTEXT уже загружен:\n{baseline}"),
             *history,
         ]

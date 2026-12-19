@@ -2,6 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.services.coach_app_guide import COACH_APP_GUIDE
 from app.services.coach_chat_agent import CoachChatAgent, choices_from_answer, classify_confirmation
 from app.services.llm_chat import LlmChatResult, LlmMessage, LlmToolCall, LlmToolSpec
 
@@ -143,3 +144,27 @@ async def test_offer_choices_returns_buttons() -> None:
     assert turn.answer == "Какую Машу имеешь в виду?"
     assert [item["label"] for item in turn.choices] == ["Маша С.", "Маша К."]
     assert turn.pending_action is None
+
+
+@pytest.mark.asyncio
+async def test_app_guide_is_sent_to_the_model() -> None:
+    seen: list[str] = []
+
+    class GuideLlm:
+        def is_configured(self) -> bool:
+            return True
+
+        async def complete_chat(self, messages, tools=None, **kwargs) -> LlmChatResult:
+            _ = tools, kwargs
+            seen.extend(item.content for item in messages if item.role == "system")
+            return LlmChatResult(content="Приглашение лежит в Настройках.")
+
+    agent = CoachChatAgent(FakeTools(), llm=GuideLlm())  # type: ignore[arg-type]
+    turn = await agent.run(
+        SimpleNamespace(id="coach"),  # type: ignore[arg-type]
+        [LlmMessage(role="user", content="где пригласить атлета?")],
+        None,
+    )
+    assert turn.answer == "Приглашение лежит в Настройках."
+    assert any(COACH_APP_GUIDE in text for text in seen)
+    assert "Пригласить атлета" in COACH_APP_GUIDE

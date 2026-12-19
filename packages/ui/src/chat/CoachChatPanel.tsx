@@ -114,7 +114,7 @@ export function CoachChatPanel({ onBack }: { onBack?: () => void } = {}) {
         </button>
       ) : null}
       <p className="coach-chat__hint text-muted">
-        Спроси про клиентов, баланс занятий, расписание или ленты. Запись выполнится после «да».
+        Спроси про клиентов, расписание, ленты или как что сделать в кабинете. Запись выполнится после «да».
       </p>
       {error ? <p className="coach-chat__error">{error}</p> : null}
       <div className="coach-chat__messages" ref={listRef}>
