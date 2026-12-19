@@ -40,6 +40,7 @@ def compute_active_credit_batches(
             continue
 
         to_consume = entry.sessions_count
+        counts_as_completed = entry.kind == CoachAthleteSessionEntryKind.debit
         for lot in lots:
             if to_consume <= 0:
                 break
@@ -47,7 +48,8 @@ def compute_active_credit_batches(
                 continue
             taken = min(lot.remaining, to_consume)
             lot.remaining -= taken
-            lot.completed_count += taken
+            if counts_as_completed:
+                lot.completed_count += taken
             to_consume -= taken
 
     return [

@@ -83,6 +83,19 @@ def parse_iso_date(value: str) -> date:
         raise CoachAssistantError("Дата нужна в формате ГГГГ-ММ-ДД") from exc
 
 
+def _sessions_phrase(count: int) -> str:
+    value = abs(count)
+    mod10 = value % 10
+    mod100 = value % 100
+    if mod10 == 1 and mod100 != 11:
+        word = "занятие"
+    elif mod10 in {2, 3, 4} and mod100 not in {12, 13, 14}:
+        word = "занятия"
+    else:
+        word = "занятий"
+    return f"{value} {word}"
+
+
 def _phone_or_none(value: str) -> str | None:
     digits = re.sub(r"\D", "", value)
     if len(digits) < 10:
@@ -434,10 +447,10 @@ class CoachAssistantTools:
             LlmToolSpec(
                 name="remove_sessions",
                 description=(
-                    "Списать несколько занятий с баланса. "
-                    "«Убери 5 тренировок» и «спиши 5 с баланса» значат count=5. "
-                    "Это не complete_session: за один раз можно списать от 1 до 999. "
-                    "Не списывай по одному, если тренер назвал число."
+                    "Снять занятия с баланса, не отмечая тренировку выполненной. "
+                    "«Убери 5 с баланса» значит count=5. Пройденные тренировки и отчёты не меняются. "
+                    "Если тренер просит отметить занятие выполненным, это complete_session. "
+                    "Если неясно, спроси: снять с баланса или засчитать тренировку."
                 ),
                 parameters={
                     "type": "object",
@@ -452,7 +465,10 @@ class CoachAssistantTools:
             ),
             LlmToolSpec(
                 name="complete_session",
-                description="Списать одно проведённое занятие вручную, без слота расписания.",
+                description=(
+                    "Отметить одно занятие выполненным: баланс минус 1, тренировка идёт в пройденные и отчёт. "
+                    "Не используй, если тренер просит только убрать занятия с баланса."
+                ),
                 parameters={
                     "type": "object",
                     "properties": {"athlete": athlete, "confirm": confirm},
@@ -616,14 +632,14 @@ class CoachAssistantTools:
                 raise CoachAssistantError(f"На балансе только {balance}")
             name = athlete.display_name.rstrip(".")
             return (
-                f"Списать {count} занятий у {name}. "
+                f"Снять {_sessions_phrase(count)} с баланса {name}, без отметки о тренировке. "
                 f"Сейчас на балансе {balance}. Станет {balance - count}."
             )
         if name == "complete_session":
             athlete, row = await self.resolve_athlete(str(args.get("athlete", "")))
             name = athlete.display_name.rstrip(".")
             return (
-                f"Списать одно занятие у {name}. "
+                f"Отметить занятие выполненным у {name}. "
                 f"Сейчас на балансе {row['sessions_balance']}."
             )
         if name == "set_template_slot":

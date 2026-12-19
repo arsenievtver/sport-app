@@ -147,7 +147,9 @@ async def test_success_answer_rereads_balance() -> None:
         },
         {"ok": True, "sessions": {"sessions_balance": 4}},
     )
-    assert answer == "Сделано: списал 5 занятий, Маша. На балансе 8."
+    assert answer == (
+        "Сделано: снял 5 занятий с баланса Маша. Тренировку не засчитывал. На балансе 8."
+    )
     assert tools.calls[-1] == ("get_session_balance", {"athlete": "Маша"})
 
 

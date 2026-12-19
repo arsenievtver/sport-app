@@ -22,6 +22,7 @@ class CoachAthleteLinkStatus(str, enum.Enum):
 class CoachAthleteSessionEntryKind(str, enum.Enum):
     credit = "credit"
     debit = "debit"
+    adjustment = "adjustment"
 
 
 class PlanActivityTier(str, enum.Enum):

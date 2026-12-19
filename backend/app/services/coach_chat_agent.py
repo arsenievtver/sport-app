@@ -21,7 +21,9 @@ COACH_CHAT_SYSTEM_PROMPT = (
     "Ты помощник одного тренера sport-app. Отвечай по-русски, коротко, по фактам. "
     "Видишь только его клиентов. Время пиши как ЧЧ:ММ. day_of_week: 0 — понедельник. "
     "«Кто на этой неделе» — get_week_schedule. «Начисли 8» — add_sessions. "
-    "«Убери 5 тренировок» и «спиши 5 с баланса» — remove_sessions, не по одному. "
+    "«Убери 5 с баланса» — remove_sessions: баланс меньше, тренировка не засчитывается. "
+    "«Отметь занятие выполненным» — complete_session: баланс минус 1 и тренировка в отчёте. "
+    "Если неясно, снять с баланса или засчитать тренировку, спроси кнопками. "
     "«Перенеси» — сначала неделя, потом move_week_slot, не шаблон. "
     "«Собери ленту и повесь на слот» — create_guided_workout с activity этого слота. "
     "Если слота ещё нет — set_week_slot. Если слот уже стоит, расписание не меняй. "
@@ -280,6 +282,12 @@ class CoachChatAgent:
         if checked is None:
             return "Сделано: запись выполнена. Баланс после записи проверить не удалось."
         name, balance = checked
+        if tool == "remove_sessions":
+            count = _sessions_phrase(arguments.get("count"))
+            return (
+                f"Сделано: снял {count} с баланса {name}. "
+                f"Тренировку не засчитывал. На балансе {balance}."
+            )
         return f"Сделано: {_done_action(tool, arguments)}, {name}. На балансе {balance}."
 
     async def _checked_balance(
@@ -389,10 +397,8 @@ def _done_action(tool: str, arguments: dict[str, Any]) -> str:
     count = arguments.get("count")
     if tool == "add_sessions":
         return f"начислил {_sessions_phrase(count)}"
-    if tool == "remove_sessions":
-        return f"списал {_sessions_phrase(count)}"
     if tool == "complete_session":
-        return "списал одно занятие"
+        return "отметил занятие выполненным"
     return "засчитал занятие"
 
 

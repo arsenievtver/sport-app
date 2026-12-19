@@ -112,7 +112,7 @@ class CoachService:
                 detail=f"На балансе только {link.sessions_balance}",
             )
         link.sessions_balance -= count
-        await self._record_session_entry(link, CoachAthleteSessionEntryKind.debit, count)
+        await self._record_session_entry(link, CoachAthleteSessionEntryKind.adjustment, count)
         await self.db.flush()
         return await self._link_to_sessions_response(link)
 

@@ -78,14 +78,16 @@ function buildDeleteConfirmMessage(
   balance: number,
 ): string {
   const sign = entry.kind === "credit" ? "+" : "−";
-  const label = entry.kind === "credit" ? "начисление" : "списание";
+  const label =
+    entry.kind === "credit" ? "начисление" : entry.kind === "adjustment" ? "снятие с баланса" : "списание";
   const nextBalance = projectedBalanceAfterDelete(balance, entry);
   return `Отменить ${label} ${sign}${entry.sessions_count}? Баланс станет: ${nextBalance}`;
 }
 
 function deleteEntryAriaLabel(entry: CoachAthleteSessionHistoryEntry): string {
   const sign = entry.kind === "credit" ? "+" : "−";
-  const label = entry.kind === "credit" ? "начисление" : "списание";
+  const label =
+    entry.kind === "credit" ? "начисление" : entry.kind === "adjustment" ? "снятие с баланса" : "списание";
   return `Удалить ${label} ${sign}${entry.sessions_count}`;
 }
 
@@ -295,7 +297,9 @@ export function CoachAthleteSessionHistoryTable({
                       {entry.kind === "credit" ? formatCount(entry.sessions_count) : "—"}
                     </td>
                     <td className="coach-athlete-history__debit">
-                      {entry.kind === "debit" ? formatCount(entry.sessions_count) : "—"}
+                      {entry.kind === "debit" || entry.kind === "adjustment"
+                        ? formatCount(entry.sessions_count)
+                        : "—"}
                     </td>
                     <td className="coach-athlete-history__actions">
                       <button

@@ -158,3 +158,33 @@ def test_second_batch_receives_debits_after_first_is_exhausted():
     assert batches[0].credited_date == d2
     assert batches[0].completed_count == 2
     assert batches[0].remaining_count == 3
+
+
+def test_balance_adjustment_reduces_remaining_without_completed_workout():
+    credited = date(2026, 1, 5)
+    entries = [
+        _entry(
+            kind=CoachAthleteSessionEntryKind.credit,
+            count=10,
+            entry_date=credited,
+            created_at=datetime(2026, 1, 5, 10, 0, tzinfo=UTC),
+        ),
+        _entry(
+            kind=CoachAthleteSessionEntryKind.adjustment,
+            count=4,
+            entry_date=date(2026, 1, 8),
+            created_at=datetime(2026, 1, 8, 12, 0, tzinfo=UTC),
+        ),
+        _entry(
+            kind=CoachAthleteSessionEntryKind.debit,
+            count=1,
+            entry_date=date(2026, 1, 9),
+            created_at=datetime(2026, 1, 9, 12, 0, tzinfo=UTC),
+        ),
+    ]
+
+    batches = compute_active_credit_batches(entries)
+
+    assert len(batches) == 1
+    assert batches[0].completed_count == 1
+    assert batches[0].remaining_count == 5

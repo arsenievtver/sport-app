@@ -127,7 +127,7 @@ export interface JoinCoachPayload {
   claim_athlete_id?: string;
 }
 
-export type CoachAthleteSessionEntryKind = "credit" | "debit";
+export type CoachAthleteSessionEntryKind = "credit" | "debit" | "adjustment";
 
 export interface CoachAthleteSessionHistoryEntry {
   id: string;
