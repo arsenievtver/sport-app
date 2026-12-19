@@ -94,6 +94,28 @@ class CoachService:
         await self.db.flush()
         return await self._link_to_sessions_response(link)
 
+    async def remove_sessions(
+        self,
+        coach_profile: CoachProfile,
+        athlete_id: UUID,
+        count: int,
+    ) -> CoachAthleteSessionsResponse:
+        link = await self._get_link(coach_profile, athlete_id)
+        if count < 1 or count > 999:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Число занятий должно быть от 1 до 999",
+            )
+        if link.sessions_balance < count:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"На балансе только {link.sessions_balance}",
+            )
+        link.sessions_balance -= count
+        await self._record_session_entry(link, CoachAthleteSessionEntryKind.debit, count)
+        await self.db.flush()
+        return await self._link_to_sessions_response(link)
+
     async def get_athlete_weight_dynamics(
         self,
         coach_profile: CoachProfile,

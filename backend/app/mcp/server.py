@@ -32,6 +32,7 @@ day_of_week: 0 понедельник.
 Если такого слота ещё нет — сначала set_week_slot. Если слот уже стоит, расписание не меняй.
 Лента и вид тренировки — разные вещи. Калории считает вид в расписании, не лента.
 Баланс — оставшиеся занятия, не деньги. Начисление: add_sessions.
+Списать несколько: remove_sessions.
 Отмена одной даты: cancel_week_slot. clear_template_slot снимает постоянный слот.
 Любая запись сначала без confirm: инструмент вернёт превью. Покажи его тренеру.
 Пиши с confirm=true только после явного «да».
@@ -258,6 +259,19 @@ async def complete_schedule_slot(
 async def add_sessions(athlete: str, count: int, confirm: bool = False) -> str:
     return await _call_tool(
         "add_sessions",
+        {"athlete": athlete, "count": count, "confirm": confirm},
+    )
+
+
+@mcp.tool(
+    description=(
+        "Списать несколько занятий с баланса. «Убери 5» значит count=5. "
+        "Без confirm=true только превью."
+    )
+)
+async def remove_sessions(athlete: str, count: int, confirm: bool = False) -> str:
+    return await _call_tool(
+        "remove_sessions",
         {"athlete": athlete, "count": count, "confirm": confirm},
     )
 

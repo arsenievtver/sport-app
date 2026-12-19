@@ -19,6 +19,20 @@ function bubbleClassName(role: string): string {
   return "coach-chat__bubble coach-chat__bubble--assistant";
 }
 
+const CONFIRM_CHOICES: CoachAiChatChoice[] = [
+  { id: "yes", label: "Да", value: "да" },
+  { id: "no", label: "Нет", value: "нет" },
+];
+
+function choicesForMessage(message: CoachAiChatMessage): CoachAiChatChoice[] {
+  if (message.choices && message.choices.length > 0) return message.choices;
+  const text = message.content.toLocaleLowerCase("ru");
+  if (text.includes("напишите «да»") || text.includes("подтверждаете")) {
+    return CONFIRM_CHOICES;
+  }
+  return [];
+}
+
 export function CoachChatPanel({ onBack }: { onBack?: () => void } = {}) {
   const [threadId, setThreadId] = useState<string | null>(null);
   const [messages, setMessages] = useState<CoachAiChatMessage[]>([]);
@@ -103,7 +117,7 @@ export function CoachChatPanel({ onBack }: { onBack?: () => void } = {}) {
   const lastAssistant = [...messages].reverse().find((item) => item.role === "assistant");
   const activeChoices =
     !sending && lastAssistant && messages[messages.length - 1]?.id === lastAssistant.id
-      ? lastAssistant.choices ?? []
+      ? choicesForMessage(lastAssistant)
       : [];
 
   return (

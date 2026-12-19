@@ -3,7 +3,12 @@ from types import SimpleNamespace
 import pytest
 
 from app.services.coach_app_guide import COACH_APP_GUIDE
-from app.services.coach_chat_agent import CoachChatAgent, choices_from_answer, classify_confirmation
+from app.services.coach_chat_agent import (
+    CoachChatAgent,
+    choices_from_answer,
+    choices_from_athlete_question,
+    classify_confirmation,
+)
 from app.services.llm_chat import LlmChatResult, LlmMessage, LlmToolCall, LlmToolSpec
 
 
@@ -39,7 +44,9 @@ class FakeTools:
                 "preview": "Начислить Маша 8 занятий. Сейчас на балансе 0.",
             }
         if name == "add_sessions" and args.get("confirm"):
-            return {"ok": True, "sessions_balance": 8}
+            return {"ok": True, "sessions": {"sessions_balance": 8}}
+        if name == "get_session_balance":
+            return {"ok": True, "display_name": "Маша", "sessions_balance": 8}
         return {"ok": False, "error": "unknown"}
 
 
@@ -84,8 +91,11 @@ async def test_write_needs_next_message_yes() -> None:
         turn.pending_action,
     )
     assert confirmed.pending_action is None
-    assert confirmed.answer.startswith("Сделано.")
-    assert tools.calls[-1] == ("add_sessions", {"athlete": "Маша", "count": 8, "confirm": True})
+    assert confirmed.answer == "Сделано: начислил 8 занятий, Маша. На балансе 8."
+    assert "Сейчас на балансе" not in confirmed.answer
+    assert "Станет" not in confirmed.answer
+    assert ("add_sessions", {"athlete": "Маша", "count": 8, "confirm": True}) in tools.calls
+    assert tools.calls[-1] == ("get_session_balance", {"athlete": "Маша"})
 
 
 @pytest.mark.asyncio
@@ -110,6 +120,35 @@ def test_choices_from_numbered_answer() -> None:
     choices = choices_from_answer("Кого имеешь в виду?\n1. Маша С.\n2. Маша К.")
     assert [item["label"] for item in choices] == ["Маша С.", "Маша К."]
     assert choices_from_answer("На этой неделе заняты три слота.") == []
+    assert (
+        choices_from_answer(
+            "Как начислить?\n1. Нижнее меню → «Атлеты».\n2. Нажать на круг с числом рядом с именем."
+        )
+        == []
+    )
+    assert [
+        item["label"]
+        for item in choices_from_athlete_question(
+            "Уточните, у кого убрать 5 занятий с баланса — у Alex или у Tatyana?",
+            ["Alex", "Tatyana", "Маша С."],
+        )
+    ] == ["Alex", "Tatyana"]
+
+
+@pytest.mark.asyncio
+async def test_success_answer_rereads_balance() -> None:
+    tools = FakeTools()
+    agent = CoachChatAgent(tools, llm=FakeLlm())  # type: ignore[arg-type]
+    answer = await agent._success_answer(
+        {
+            "tool": "remove_sessions",
+            "arguments": {"athlete": "Маша", "count": 5},
+            "preview": "Списать 5 занятий у Маша. Сейчас на балансе 9. Станет 4.",
+        },
+        {"ok": True, "sessions": {"sessions_balance": 4}},
+    )
+    assert answer == "Сделано: списал 5 занятий, Маша. На балансе 8."
+    assert tools.calls[-1] == ("get_session_balance", {"athlete": "Маша"})
 
 
 @pytest.mark.asyncio

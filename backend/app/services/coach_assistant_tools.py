@@ -42,6 +42,7 @@ WRITE_TOOLS = frozenset(
         "move_week_slot",
         "complete_schedule_slot",
         "add_sessions",
+        "remove_sessions",
         "complete_session",
         "create_guided_workout",
         "replace_guided_workout",
@@ -431,8 +432,27 @@ class CoachAssistantTools:
                 },
             ),
             LlmToolSpec(
+                name="remove_sessions",
+                description=(
+                    "Списать несколько занятий с баланса. "
+                    "«Убери 5 тренировок» и «спиши 5 с баланса» значат count=5. "
+                    "Это не complete_session: за один раз можно списать от 1 до 999. "
+                    "Не списывай по одному, если тренер назвал число."
+                ),
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "athlete": athlete,
+                        "count": {"type": "integer"},
+                        "confirm": confirm,
+                    },
+                    "required": ["athlete", "count"],
+                    "additionalProperties": False,
+                },
+            ),
+            LlmToolSpec(
                 name="complete_session",
-                description="Списать одно занятие вручную, без слота расписания.",
+                description="Списать одно проведённое занятие вручную, без слота расписания.",
                 parameters={
                     "type": "object",
                     "properties": {"athlete": athlete, "confirm": confirm},
@@ -586,10 +606,24 @@ class CoachAssistantTools:
                 f"Начислить {athlete.display_name} {count} занятий. "
                 f"Сейчас на балансе {row['sessions_balance']}."
             )
+        if name == "remove_sessions":
+            athlete, row = await self.resolve_athlete(str(args.get("athlete", "")))
+            count = int(args.get("count") or 0)
+            balance = int(row["sessions_balance"] or 0)
+            if count < 1 or count > 999:
+                raise CoachAssistantError("Число занятий должно быть от 1 до 999")
+            if balance < count:
+                raise CoachAssistantError(f"На балансе только {balance}")
+            name = athlete.display_name.rstrip(".")
+            return (
+                f"Списать {count} занятий у {name}. "
+                f"Сейчас на балансе {balance}. Станет {balance - count}."
+            )
         if name == "complete_session":
             athlete, row = await self.resolve_athlete(str(args.get("athlete", "")))
+            name = athlete.display_name.rstrip(".")
             return (
-                f"Списать одно занятие у {athlete.display_name}. "
+                f"Списать одно занятие у {name}. "
                 f"Сейчас на балансе {row['sessions_balance']}."
             )
         if name == "set_template_slot":
@@ -853,6 +887,12 @@ class CoachAssistantTools:
         if count < 1 or count > 999:
             raise CoachAssistantError("Число занятий должно быть от 1 до 999")
         result = await self.coaches.add_sessions(self.coach, athlete.id, count)
+        return {"sessions": result.model_dump(mode="json")}
+
+    async def _tool_remove_sessions(self, args: dict[str, Any]) -> dict[str, Any]:
+        athlete, _ = await self.resolve_athlete(str(args.get("athlete", "")))
+        count = int(args.get("count") or 0)
+        result = await self.coaches.remove_sessions(self.coach, athlete.id, count)
         return {"sessions": result.model_dump(mode="json")}
 
     async def _tool_complete_session(self, args: dict[str, Any]) -> dict[str, Any]:
