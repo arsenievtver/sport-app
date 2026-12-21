@@ -21,6 +21,7 @@ from app.schemas.coach_chat import (
     CoachAiChatThreadCreateRequest,
     CoachAiChatThreadResponse,
 )
+from app.services.coach_assistant_log import CoachAssistantLogService
 from app.services.coach_assistant_tools import CoachAssistantTools
 from app.services.coach_chat_agent import CoachChatAgent, CoachChatAgentError
 from app.services.llm_chat import LlmMessage
@@ -119,9 +120,17 @@ class CoachChatService:
 
         history = await self._load_llm_history(thread.id)
         agent = CoachChatAgent(CoachAssistantTools(self.db, profile))
+        logs = CoachAssistantLogService(self.db)
         try:
             turn = await agent.run(profile, history, thread.pending_action)
         except CoachChatAgentError as exc:
+            await logs.record_turn(
+                profile,
+                thread_id=thread.id,
+                user_text=content,
+                tools=agent.last_tool_trace,
+                error=str(exc),
+            )
             await self.db.commit()
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -136,6 +145,13 @@ class CoachChatService:
             tool_payload={"choices": turn.choices} if turn.choices else None,
         )
         self.db.add(assistant_msg)
+        await logs.record_turn(
+            profile,
+            thread_id=thread.id,
+            user_text=content,
+            turn=turn,
+            tools=agent.last_tool_trace,
+        )
         await self.db.commit()
         await self.db.refresh(assistant_msg)
 

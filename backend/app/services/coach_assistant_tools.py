@@ -14,7 +14,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.enums import CoachAthleteLinkStatus
 from app.models.user import AthleteProfile, CoachAthleteLink, CoachProfile, User
+from app.models.activity_type import ActivityType
 from app.schemas.athlete_weight import AthleteWeightMeasurementRequest
+from app.schemas.custom_workout import CustomWorkoutCreateRequest, CustomWorkoutIntervalInput
 from app.schemas.guided_workout import (
     CoachGuidedWorkoutAssignRequest,
     GuidedBlock,
@@ -25,9 +27,12 @@ from app.schemas.schedule import (
     MoveScheduleSlotRequest,
     SetScheduleSlotRequest,
 )
+from app.services.activity_load import clamp_activity_effort
 from app.services.activity_type import ActivityTypeService
 from app.services.coach import CoachService
+from app.services.coach_custom_workout import CoachCustomWorkoutService, calculate_weighted_average_met
 from app.services.coach_guided_workout import CoachGuidedWorkoutService
+from app.services.coach_workout_type_draft import CoachWorkoutTypeDraftService
 from app.services.guided_tape_rules import tape_problems
 from app.services.guided_workout import GuidedWorkoutService, workout_payload
 from app.services.llm_chat import LlmToolSpec
@@ -44,12 +49,27 @@ WRITE_TOOLS = frozenset(
         "add_sessions",
         "remove_sessions",
         "complete_session",
+        "create_workout_type",
         "create_guided_workout",
         "replace_guided_workout",
         "delete_guided_workout",
         "add_weight",
     }
 )
+
+EFFORT_LABELS = {
+    1: "очень легко",
+    2: "легко",
+    3: "спокойно",
+    4: "умеренно",
+    5: "средне",
+    6: "выше среднего",
+    7: "интенсивно",
+    8: "очень интенсивно",
+    9: "почти на максимум",
+    10: "максимум",
+}
+EFFORT_BY_LABEL = {label: value for value, label in EFFORT_LABELS.items()}
 
 DAY_NAMES = (
     "понедельник",
@@ -81,6 +101,29 @@ def parse_iso_date(value: str) -> date:
         return date.fromisoformat(value.strip())
     except ValueError as exc:
         raise CoachAssistantError("Дата нужна в формате ГГГГ-ММ-ДД") from exc
+
+
+def parse_effort(value: object) -> int:
+    if value is None or (isinstance(value, str) and not value.strip()):
+        raise CoachAssistantError(
+            "Сначала спроси интенсивность кнопками: средне, интенсивно, почти на максимум или максимум."
+        )
+    if isinstance(value, str) and not value.strip().isdigit():
+        mapped = EFFORT_BY_LABEL.get(value.strip().casefold().replace("ё", "е"))
+        if mapped is None:
+            raise CoachAssistantError("Интенсивность нужна числом от 1 до 10 или одной из кнопок.")
+        return mapped
+    try:
+        effort = int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError) as exc:
+        raise CoachAssistantError("Интенсивность нужна числом от 1 до 10.") from exc
+    if effort < 1 or effort > 10:
+        raise CoachAssistantError("Интенсивность нужна от 1 до 10.")
+    return clamp_activity_effort(effort)
+
+
+def effort_label(effort: int) -> str:
+    return EFFORT_LABELS.get(clamp_activity_effort(effort), "средне")
 
 
 def _sessions_phrase(count: int) -> str:
@@ -200,6 +243,8 @@ class CoachAssistantTools:
         self.guided = CoachGuidedWorkoutService(db)
         self.tapes = GuidedWorkoutService(db)
         self.activities = ActivityTypeService(db)
+        self.custom_workouts = CoachCustomWorkoutService(db)
+        self.workout_drafts = CoachWorkoutTypeDraftService(db)
 
     def specs(self) -> list[LlmToolSpec]:
         athlete = {
@@ -279,6 +324,33 @@ class CoachAssistantTools:
                 name="get_template_schedule",
                 description="Шаблон недели: постоянные слоты. day_of_week 0 = понедельник.",
                 parameters={"type": "object", "properties": {}, "additionalProperties": False},
+            ),
+            LlmToolSpec(
+                name="draft_workout_type",
+                description=(
+                    "Разобрать текст вида тренировки: интервалы, минуты и средний MET. "
+                    "Ничего не записывает. Сначала спроси состав и минуты, потом вызови это. "
+                    "text — состав, например «бег 20 мин, растяжка 10 мин»."
+                ),
+                parameters={
+                    "type": "object",
+                    "properties": {"text": {"type": "string"}},
+                    "required": ["text"],
+                    "additionalProperties": False,
+                },
+            ),
+            LlmToolSpec(
+                name="list_tape_targets",
+                description=(
+                    "Перед лентой: виды из расписания атлета на ближайшие 8 недель "
+                    "и уже назначенные ленты. Если у вида есть лента, сначала спроси, заменить ли её."
+                ),
+                parameters={
+                    "type": "object",
+                    "properties": {"athlete": athlete},
+                    "required": ["athlete"],
+                    "additionalProperties": False,
+                },
             ),
             LlmToolSpec(
                 name="search_activities",
@@ -411,7 +483,11 @@ class CoachAssistantTools:
             ),
             LlmToolSpec(
                 name="complete_schedule_slot",
-                description="Засчитать занятие из расписания и списать одно занятие с баланса.",
+                description=(
+                    "Отметить занятие из расписания прошедшим и списать одно занятие с баланса. "
+                    "effort обязателен: 1–10. Если тренер не назвал интенсивность, сначала спроси кнопками. "
+                    "Не подставляй среднюю сам."
+                ),
                 parameters={
                     "type": "object",
                     "properties": {
@@ -419,10 +495,13 @@ class CoachAssistantTools:
                         "occurrence_date": {"type": "string"},
                         "start_time": {"type": "string"},
                         "activity": {"type": "string"},
-                        "effort": {"type": "integer"},
+                        "effort": {
+                            "type": "integer",
+                            "description": "Интенсивность 1–10. Средне 5, интенсивно 7, почти на максимум 9, максимум 10.",
+                        },
                         "confirm": confirm,
                     },
-                    "required": ["athlete", "occurrence_date", "start_time", "activity"],
+                    "required": ["athlete", "occurrence_date", "start_time", "activity", "effort"],
                     "additionalProperties": False,
                 },
             ),
@@ -477,6 +556,29 @@ class CoachAssistantTools:
                 },
             ),
             LlmToolSpec(
+                name="create_workout_type",
+                description=(
+                    "Создать вид тренировки для расписания и калорий. "
+                    "Это не лента. Передай text состава или готовые intervals из draft_workout_type. "
+                    "name — название вида. Без confirm=true только превью с MET."
+                ),
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string"},
+                        "text": {"type": "string"},
+                        "intervals": {
+                            "type": "array",
+                            "description": (
+                                "Интервалы вида: activity или source_activity_type_id, duration_min, label."
+                            ),
+                        },
+                        "confirm": confirm,
+                    },
+                    "additionalProperties": False,
+                },
+            ),
+            LlmToolSpec(
                 name="create_guided_workout",
                 description=(
                     "Собрать ленту тренировки для клиента. Фраза «собери ленту бокса». "
@@ -487,9 +589,10 @@ class CoachAssistantTools:
                     "Отдых обязателен. Если в source_text нет отдыха, не вызывай инструмент: "
                     "спроси, сколько ставить таймер отдыха, и допиши ответ в source_text. "
                     "Не выдумывай вес, повторы и отдых. "
-                    "activity — вид из расписания, если ленту нужно открывать с главной. "
-                    "Лента сразу принадлежит атлету. Повесить вид на слот отдельно: "
-                    "set_week_slot или set_template_slot. Калории считает вид, не лента."
+                    "Сначала list_tape_targets. activity — вид из расписания атлета на 8 недель. "
+                    "Если у вида уже есть лента, replace_existing=true только после согласия заменить. "
+                    "Без вида лента остаётся без привязки. Калории считает вид, не лента. "
+                    "Если подходящего вида нет, сначала создай вид и поставь его в расписание."
                 ),
                 parameters={
                     "type": "object",
@@ -499,6 +602,7 @@ class CoachAssistantTools:
                         "source_text": {"type": "string"},
                         "blocks": {"type": "array"},
                         "activity": {"type": "string"},
+                        "replace_existing": {"type": "boolean"},
                         "confirm": confirm,
                     },
                     "required": ["athlete", "title", "blocks"],
@@ -679,16 +783,39 @@ class CoachAssistantTools:
         if name == "complete_schedule_slot":
             athlete, row = await self.resolve_athlete(str(args.get("athlete", "")))
             activity = await self.resolve_activity(str(args.get("activity", "")))
+            effort = parse_effort(args.get("effort"))
+            name = athlete.display_name.rstrip(".")
             return (
-                f"Засчитать {athlete.display_name}: {args.get('occurrence_date')} "
+                f"Отметить, что тренировка {name} прошла: {args.get('occurrence_date')} "
                 f"{normalize_hhmm(str(args.get('start_time', '')))}, {activity['name']}. "
+                f"Интенсивность: {effort_label(effort)}. "
                 f"Баланс сейчас {row['sessions_balance']}."
             )
+        if name == "create_workout_type":
+            draft = await self._workout_type_draft(args)
+            return self._workout_type_preview(draft)
         if name == "create_guided_workout":
             self._checked_tape(args)
             athlete, _ = await self.resolve_athlete(str(args.get("athlete", "")))
-            name = athlete.display_name.rstrip(".")
-            return f"Записать ленту «{args.get('title')}» для {name}."
+            athlete_name = athlete.display_name.rstrip(".")
+            activity_name = str(args.get("activity") or "").strip()
+            if not activity_name:
+                return f"Записать ленту «{args.get('title')}» для {athlete_name} без привязки к виду."
+            target = await self._tape_target(athlete.id, activity_name)
+            if target.guided_workout_id and not bool(args.get("replace_existing")):
+                raise CoachAssistantError(
+                    f"У «{target.activity_name}» уже есть лента «{target.guided_title}». "
+                    "Замените её или выберите другую тренировку."
+                )
+            if target.guided_workout_id:
+                return (
+                    f"Заменить ленту «{target.guided_title}» у {athlete_name} "
+                    f"на «{args.get('title')}» для вида {target.activity_name}."
+                )
+            return (
+                f"Записать ленту «{args.get('title')}» для {athlete_name} "
+                f"и привязать к виду {target.activity_name}."
+            )
         if name == "replace_guided_workout":
             self._checked_tape(args)
             return f"Заменить ленту {args.get('workout_id')} на «{args.get('title')}»."
@@ -771,6 +898,22 @@ class CoachAssistantTools:
         _ = args
         grid = await self.schedule.get_template_grid(self.coach)
         return {"schedule": grid.model_dump(mode="json")}
+
+    async def _tool_draft_workout_type(self, args: dict[str, Any]) -> dict[str, Any]:
+        draft = await self.workout_drafts.draft(str(args.get("text") or ""))
+        return {"draft": draft}
+
+    async def _tool_list_tape_targets(self, args: dict[str, Any]) -> dict[str, Any]:
+        athlete, _ = await self.resolve_athlete(str(args.get("athlete", "")))
+        schedule = await self.guided.schedule_activities(self.coach, athlete.id)
+        rows = await self.guided.list_for_coach(self.coach)
+        tapes = [item for item in rows if item.athlete_id == athlete.id]
+        return {
+            "athlete_id": str(athlete.id),
+            "display_name": athlete.display_name,
+            "schedule": [item.model_dump(mode="json") for item in schedule],
+            "tapes": [item.model_dump(mode="json") for item in tapes],
+        }
 
     async def _tool_search_activities(self, args: dict[str, Any]) -> dict[str, Any]:
         query = str(args.get("query") or "").strip().casefold()
@@ -884,7 +1027,7 @@ class CoachAssistantTools:
     async def _tool_complete_schedule_slot(self, args: dict[str, Any]) -> dict[str, Any]:
         athlete, _ = await self.resolve_athlete(str(args.get("athlete", "")))
         activity = await self.resolve_activity(str(args.get("activity", "")))
-        effort = int(args.get("effort") or 5)
+        effort = parse_effort(args.get("effort"))
         result = await self.schedule.complete_schedule_slot(
             self.coach,
             CompleteScheduleSlotRequest(
@@ -923,13 +1066,38 @@ class CoachAssistantTools:
             raise CoachAssistantError(problems[0])
         return blocks
 
+    async def _tool_create_workout_type(self, args: dict[str, Any]) -> dict[str, Any]:
+        draft = await self._workout_type_draft(args)
+        created = await self.custom_workouts.create(
+            self.coach,
+            CustomWorkoutCreateRequest(
+                name=str(draft["name"]),
+                intervals=[
+                    CustomWorkoutIntervalInput(
+                        source_activity_type_id=uuid.UUID(str(item["source_activity_type_id"])),
+                        duration_min=int(item["duration_min"]),
+                        label=(str(item.get("label") or "").strip()[:120] or None),
+                    )
+                    for item in draft["intervals"]
+                ],
+            ),
+        )
+        return {"workout": created.model_dump(mode="json")}
+
     async def _tool_create_guided_workout(self, args: dict[str, Any]) -> dict[str, Any]:
         athlete, _ = await self.resolve_athlete(str(args.get("athlete", "")))
         blocks = self._checked_tape(args)
         activity_id = None
         activity_name = str(args.get("activity") or "").strip()
+        replace_existing = bool(args.get("replace_existing"))
         if activity_name:
-            activity_id = uuid.UUID((await self.resolve_activity(activity_name))["id"])
+            target = await self._tape_target(athlete.id, activity_name)
+            if target.guided_workout_id and not replace_existing:
+                raise CoachAssistantError(
+                    f"У «{target.activity_name}» уже есть лента «{target.guided_title}». "
+                    "Замените её или выберите другую тренировку."
+                )
+            activity_id = target.activity_type_id
         created = await self.guided.assign(
             self.coach,
             CoachGuidedWorkoutAssignRequest(
@@ -938,7 +1106,7 @@ class CoachAssistantTools:
                 source_text=str(args.get("source_text") or "") or None,
                 blocks=blocks,
                 activity_type_id=activity_id,
-                replace_existing=False,
+                replace_existing=replace_existing,
             ),
         )
         return {"workout": created.model_dump(mode="json")}
@@ -958,6 +1126,124 @@ class CoachAssistantTools:
         row = await self._owned_workout(str(args.get("workout_id", "")))
         await self.guided.delete(self.coach, row.id)
         return {"deleted": str(row.id)}
+
+    async def _workout_type_draft(self, args: dict[str, Any]) -> dict[str, Any]:
+        raw_intervals = args.get("intervals")
+        if isinstance(raw_intervals, list) and raw_intervals:
+            intervals = [await self._resolve_workout_interval(item) for item in raw_intervals]
+            average_met, total_duration, total_load = calculate_weighted_average_met(
+                [(float(item["met_value"]), int(item["duration_min"])) for item in intervals]
+            )
+            name = str(args.get("name") or "").strip() or "Тренировка"
+            return {
+                "name": name[:200],
+                "average_met": average_met,
+                "total_duration_min": total_duration,
+                "total_load_met_minutes": total_load,
+                "intervals": intervals,
+                "warnings": [],
+            }
+        text = str(args.get("text") or "").strip()
+        if not text:
+            raise CoachAssistantError("Опишите состав вида: упражнения и минуты")
+        draft = await self.workout_drafts.draft(text)
+        name = str(args.get("name") or "").strip()
+        if name:
+            draft["name"] = name[:200]
+        if not draft.get("intervals"):
+            raise CoachAssistantError("Не удалось собрать вид из этого текста")
+        return draft
+
+    async def _resolve_workout_interval(self, raw: Any) -> dict[str, Any]:
+        if not isinstance(raw, dict):
+            raise CoachAssistantError("Интервал вида должен быть объектом")
+        query = str(raw.get("source_activity_type_id") or raw.get("activity") or "").strip()
+        activity = await self._resolve_catalog_activity(query)
+        try:
+            duration = int(raw.get("duration_min"))
+        except (TypeError, ValueError) as exc:
+            raise CoachAssistantError("У интервала нужны минуты") from exc
+        if duration < 5 or duration > 600:
+            raise CoachAssistantError("Длительность интервала — от 5 до 600 минут")
+        label = str(raw.get("label") or "").strip() or None
+        return {
+            "source_activity_type_id": activity["id"],
+            "activity": activity["name"],
+            "met_value": activity["met_value"],
+            "duration_min": duration,
+            "label": label,
+        }
+
+    async def _resolve_catalog_activity(self, query: str) -> dict[str, Any]:
+        result = await self.db.execute(
+            select(ActivityType).where(
+                ActivityType.is_active.is_(True),
+                ActivityType.owner_coach_id.is_(None),
+            )
+        )
+        rows = [
+            {
+                "id": str(row.id),
+                "name": row.name_ru,
+                "name_en": row.name_en,
+                "met_value": row.met_value,
+            }
+            for row in result.scalars().all()
+        ]
+        cleaned = query.strip()
+        if not cleaned:
+            raise CoachAssistantError("Укажите активность интервала")
+        try:
+            as_uuid = uuid.UUID(cleaned)
+        except ValueError:
+            as_uuid = None
+        if as_uuid is not None:
+            matches = [row for row in rows if row["id"] == str(as_uuid)]
+        else:
+            needle = cleaned.casefold()
+            exact = [
+                row
+                for row in rows
+                if row["name"].casefold() == needle or row["name_en"].casefold() == needle
+            ]
+            matches = exact or [
+                row
+                for row in rows
+                if needle in row["name"].casefold() or needle in row["name_en"].casefold()
+            ]
+        if len(matches) == 1:
+            return matches[0]
+        if not matches:
+            raise CoachAssistantError("Активность интервала не найдена в справочнике")
+        listed = ", ".join(item["name"] for item in matches[:8])
+        raise CoachAssistantError(f"Найдено несколько активностей: {listed}")
+
+    def _workout_type_preview(self, draft: dict[str, Any]) -> str:
+        lines = [f"Создать вид «{draft['name']}»."]
+        for item in draft.get("intervals") or []:
+            label = str(item.get("label") or item.get("activity") or "").strip()
+            lines.append(
+                f"{item.get('duration_min')} мин — {item.get('activity')}"
+                + (f" ({label})" if label and label != item.get("activity") else "")
+                + f", MET {item.get('met_value')}."
+            )
+        lines.append(
+            f"Средний MET {draft.get('average_met')}, {draft.get('total_duration_min')} мин."
+        )
+        for warning in draft.get("warnings") or []:
+            lines.append(str(warning))
+        return "\n".join(lines)
+
+    async def _tape_target(self, athlete_id: uuid.UUID, activity_name: str):
+        activity = await self.resolve_activity(activity_name)
+        options = await self.guided.schedule_activities(self.coach, athlete_id)
+        for item in options:
+            if str(item.activity_type_id) == activity["id"]:
+                return item
+        raise CoachAssistantError(
+            f"«{activity['name']}» нет в расписании атлета на ближайшие 8 недель. "
+            "Сначала поставьте вид в расписании или оставьте ленту без вида."
+        )
 
     async def _tool_add_weight(self, args: dict[str, Any]) -> dict[str, Any]:
         athlete, _ = await self.resolve_athlete(str(args.get("athlete", "")))

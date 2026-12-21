@@ -4,9 +4,12 @@ import pytest
 
 from app.services.coach_app_guide import COACH_APP_GUIDE
 from app.services.coach_chat_agent import (
+    COACH_CHAT_SYSTEM_PROMPT,
     CoachChatAgent,
     choices_from_answer,
     choices_from_athlete_question,
+    choices_from_effort_question,
+    choices_from_workout_goal,
     classify_confirmation,
 )
 from app.services.llm_chat import LlmChatResult, LlmMessage, LlmToolCall, LlmToolSpec
@@ -133,6 +136,19 @@ def test_choices_from_numbered_answer() -> None:
             ["Alex", "Tatyana", "Маша С."],
         )
     ] == ["Alex", "Tatyana"]
+    assert [item["label"] for item in choices_from_workout_goal("Собрать вид или ленту?")] == [
+        "Вид для календаря",
+        "Лента для плеера",
+        "Вид и лента",
+    ]
+    assert "draft_workout_type" in COACH_CHAT_SYSTEM_PROMPT
+    assert "list_tape_targets" in COACH_CHAT_SYSTEM_PROMPT
+    assert [item["label"] for item in choices_from_effort_question("С какой интенсивностью прошла тренировка?")] == [
+        "Средне",
+        "Интенсивно",
+        "Почти на максимум",
+        "Максимум",
+    ]
 
 
 @pytest.mark.asyncio
@@ -151,6 +167,47 @@ async def test_success_answer_rereads_balance() -> None:
         "Сделано: снял 5 занятий с баланса Маша. Тренировку не засчитывал. На балансе 8."
     )
     assert tools.calls[-1] == ("get_session_balance", {"athlete": "Маша"})
+
+
+@pytest.mark.asyncio
+async def test_completed_slot_reports_intensity() -> None:
+    tools = FakeTools()
+    agent = CoachChatAgent(tools, llm=FakeLlm())  # type: ignore[arg-type]
+    answer = await agent._success_answer(
+        {
+            "tool": "complete_schedule_slot",
+            "arguments": {"athlete": "Маша", "effort": 7},
+            "preview": "Отметить тренировку.",
+        },
+        {"ok": True, "completion": {"sessions_balance": 3, "effort": 7}},
+    )
+    assert answer == (
+        "Сделано: отметил тренировку Маша прошедшей, интенсивность интенсивно. На балансе 8."
+    )
+
+
+@pytest.mark.asyncio
+async def test_created_workout_type_reports_met_and_next_step() -> None:
+    agent = CoachChatAgent(FakeTools(), llm=FakeLlm())  # type: ignore[arg-type]
+    answer, choices = await agent._success_turn(
+        {
+            "tool": "create_workout_type",
+            "arguments": {"name": "Утро", "text": "бег 20 мин"},
+            "preview": "Создать вид «Утро». Средний MET 8, 20 мин.",
+        },
+        {
+            "ok": True,
+            "workout": {"name": "Утро", "average_met": 8.0, "total_duration_min": 20},
+        },
+    )
+    assert answer == (
+        "Сделано: вид «Утро», MET 8.0, 20 мин. Поставить его в расписание или сразу собрать ленту?"
+    )
+    assert [item["value"] for item in choices] == [
+        "Поставить в расписание",
+        "Собрать ленту",
+        "Пока всё",
+    ]
 
 
 @pytest.mark.asyncio
@@ -185,6 +242,7 @@ async def test_offer_choices_returns_buttons() -> None:
     assert turn.answer == "Какую Машу имеешь в виду?"
     assert [item["label"] for item in turn.choices] == ["Маша С.", "Маша К."]
     assert turn.pending_action is None
+    assert agent.last_tool_trace == [{"name": "offer_choices", "ok": True}]
 
 
 @pytest.mark.asyncio

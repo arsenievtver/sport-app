@@ -28,6 +28,9 @@ day_of_week: 0 понедельник.
 «Кто на этой неделе» — get_week_schedule, смотри occupied.
 «Начисли 8» — add_sessions, это занятия, не деньги.
 «Перенеси Петю со среды 19:00 на четверг 18:00» — сначала неделя, потом move_week_slot.
+«Собери тренировку» — сначала уточни: вид, лента или оба.
+Вид: draft_workout_type, затем create_workout_type после «да».
+Лента: list_tape_targets, затем create_guided_workout.
 «Собери ленту и повесь на слот» — create_guided_workout с activity этого слота.
 Если такого слота ещё нет — сначала set_week_slot. Если слот уже стоит, расписание не меняй.
 Лента и вид тренировки — разные вещи. Калории считает вид в расписании, не лента.
@@ -132,6 +135,34 @@ async def search_activities(query: str = "") -> str:
     return await _call_tool("search_activities", {"query": query})
 
 
+@mcp.tool(description="Разобрать текст вида: интервалы, минуты и средний MET. Ничего не записывает.")
+async def draft_workout_type(text: str) -> str:
+    return await _call_tool("draft_workout_type", {"text": text})
+
+
+@mcp.tool(description="Виды из расписания атлета на 8 недель и уже назначенные ленты.")
+async def list_tape_targets(athlete: str) -> str:
+    return await _call_tool("list_tape_targets", {"athlete": athlete})
+
+
+@mcp.tool(
+    description=(
+        "Создать вид тренировки для расписания и калорий. "
+        "text — состав, либо intervals из черновика. Без confirm=true только превью."
+    )
+)
+async def create_workout_type(
+    name: str = "",
+    text: str = "",
+    intervals: list[dict[str, Any]] | None = None,
+    confirm: bool = False,
+) -> str:
+    payload: dict[str, Any] = {"name": name, "text": text, "confirm": confirm}
+    if intervals:
+        payload["intervals"] = intervals
+    return await _call_tool("create_workout_type", payload)
+
+
 @mcp.tool(description="Ленты тренировок. athlete можно не указывать.")
 async def list_guided_workouts(athlete: str = "") -> str:
     return await _call_tool("list_guided_workouts", {"athlete": athlete})
@@ -228,13 +259,18 @@ async def move_week_slot(
     )
 
 
-@mcp.tool(description="Засчитать слот и списать занятие. Без confirm=true только превью.")
+@mcp.tool(
+    description=(
+        "Отметить занятие из расписания прошедшим. effort обязателен, 1–10. "
+        "Без confirm=true только превью."
+    )
+)
 async def complete_schedule_slot(
     athlete: str,
     occurrence_date: str,
     start_time: str,
     activity: str,
-    effort: int = 5,
+    effort: int,
     confirm: bool = False,
 ) -> str:
     return await _call_tool(
@@ -296,6 +332,7 @@ async def create_guided_workout(
     blocks: list[dict[str, Any]],
     source_text: str = "",
     activity: str = "",
+    replace_existing: bool = False,
     confirm: bool = False,
 ) -> str:
     return await _call_tool(
@@ -306,6 +343,7 @@ async def create_guided_workout(
             "blocks": blocks,
             "source_text": source_text,
             "activity": activity,
+            "replace_existing": replace_existing,
             "confirm": confirm,
         },
     )
@@ -334,6 +372,30 @@ async def replace_guided_workout(
 @mcp.tool(description="Удалить ленту. Без confirm=true только превью.")
 async def delete_guided_workout(workout_id: str, confirm: bool = False) -> str:
     return await _call_tool("delete_guided_workout", {"workout_id": workout_id, "confirm": confirm})
+
+
+@mcp.tool(
+    description=(
+        "Журнал помощника тренера. days 1–30, limit до 100. "
+        "outcome: answered, choices, preview, confirmed, cancelled, error. "
+        "Только чтение. Старые записи удаляются сами."
+    )
+)
+async def list_assistant_logs(
+    days: int = 7,
+    limit: int = 30,
+    query: str = "",
+    outcome: str = "",
+) -> str:
+    return await _call_tool(
+        "list_assistant_logs",
+        {"days": days, "limit": limit, "query": query, "outcome": outcome},
+    )
+
+
+@mcp.tool(description="Сводка журнала помощника: исходы, ошибки инструментов, вопросы без кнопок.")
+async def assistant_log_stats(days: int = 7) -> str:
+    return await _call_tool("assistant_log_stats", {"days": days})
 
 
 @mcp.tool(description="Записать вес клиента. Без confirm=true только превью.")

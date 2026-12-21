@@ -9,24 +9,41 @@ from typing import Any
 
 from app.models.user import CoachProfile
 from app.services.coach_app_guide import COACH_APP_GUIDE
-from app.services.coach_assistant_tools import WRITE_TOOLS, CoachAssistantTools
+from app.services.coach_assistant_tools import WRITE_TOOLS, CoachAssistantTools, effort_label
 from app.services.deepseek_chat import DeepSeekChatClient, DeepSeekChatError
 from app.services.llm_chat import LlmMessage, LlmToolSpec
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MAX_TOOL_ITERATIONS = 5
+DEFAULT_MAX_TOOL_ITERATIONS = 8
 
 COACH_CHAT_SYSTEM_PROMPT = (
     "Ты помощник одного тренера sport-app. Отвечай по-русски, коротко, по фактам. "
     "Видишь только его клиентов. Время пиши как ЧЧ:ММ. day_of_week: 0 — понедельник. "
     "«Кто на этой неделе» — get_week_schedule. «Начисли 8» — add_sessions. "
     "«Убери 5 с баланса» — remove_sessions: баланс меньше, тренировка не засчитывается. "
-    "«Отметь занятие выполненным» — complete_session: баланс минус 1 и тренировка в отчёте. "
-    "Если неясно, снять с баланса или засчитать тренировку, спроси кнопками. "
+    "«Тренировка прошла» или «заверши занятие» — сначала get_week_schedule, найди слот. "
+    "Если слотов несколько, спроси какой. Если у слота нет вида, спроси вид. "
+    "Потом спроси интенсивность кнопками: Средне, Интенсивно, Почти на максимум, Максимум. "
+    "Это effort 5, 7, 9 и 10. Тренер может написать другое число от 1 до 10. "
+    "complete_schedule_slot вызывай только когда известны слот, вид и интенсивность. "
+    "complete_session — только если тренер просит списать одно занятие без слота расписания. "
+    "Если неясно, снять с баланса или отметить тренировку прошедшей, спроси кнопками. "
     "«Перенеси» — сначала неделя, потом move_week_slot, не шаблон. "
+    "«Собери тренировку» или «создай тренировку», если неясно вид это или лента, "
+    "спроси кнопками: вид для календаря и калорий, лента для плеера, или оба. "
+    "Вид — нагрузка с MET. Спроси состав и минуты, вызови draft_workout_type, покажи интервалы и MET. "
+    "Перед новым видом вызови search_activities: если похожий вид уже есть, предложи взять его. "
+    "После черновика вызови create_workout_type без confirm: превью и кнопки Да/Нет появятся сами. "
+    "Не спрашивай «записывать?» обычным текстом. "
+    "Лента — сценарий плеера. Сначала атлет, потом list_tape_targets. "
+    "Предложи вид из его расписания. Если у вида уже есть лента, спроси заменить или выбрать другой. "
+    "Если подходящего вида нет, предложи сначала создать вид и поставить его в расписание. "
+    "Ленту без вида можно, только если тренер так сказал. "
+    "Если нужны оба: сначала вид, после записи — расписание, потом лента. "
     "«Собери ленту и повесь на слот» — create_guided_workout с activity этого слота. "
     "Если слота ещё нет — set_week_slot. Если слот уже стоит, расписание не меняй. "
+    "Привязать ленту можно только к виду, который уже стоит в расписании атлета на 8 недель. "
     "Лента тренировки и вид в расписании — разные вещи. Калории считает вид, не лента. "
     "Баланс — оставшиеся занятия, не деньги. "
     "Отмена одной даты — cancel_week_slot. clear_template_slot снимает постоянный слот шаблона. "
@@ -154,6 +171,7 @@ class CoachChatAgent:
         self.tools = tools
         self.llm = llm or DeepSeekChatClient()
         self.max_tool_iterations = max_tool_iterations
+        self.last_tool_trace: list[dict[str, Any]] = []
 
     async def run(
         self,
@@ -162,6 +180,7 @@ class CoachChatAgent:
         pending_action: dict[str, Any] | None,
     ) -> CoachChatTurn:
         _ = profile
+        self.last_tool_trace = []
         last_user = next((item.content for item in reversed(history) if item.role == "user"), "")
         decision = classify_confirmation(last_user)
         if pending_action and decision == "yes":
@@ -217,10 +236,12 @@ class CoachChatAgent:
                             )
                             continue
                         question, choices = offered
+                        self._remember_tool("offer_choices", {"ok": True})
                         return CoachChatTurn(question, None, choices)
                     args = dict(call.arguments)
                     args.pop("confirm", None)
                     payload = await self.tools.call(call.name, args)
+                    self._remember_tool(call.name, payload)
                     messages.append(
                         LlmMessage(
                             role="tool",
@@ -267,10 +288,34 @@ class CoachChatAgent:
         arguments = dict(pending.get("arguments") or {})
         arguments["confirm"] = True
         result = await self.tools.call(name, arguments)
+        self._remember_tool(name, result)
         if not result.get("ok"):
             error = result.get("error") or "Запись не выполнена"
             return CoachChatTurn(str(error), None)
-        return CoachChatTurn(await self._success_answer(pending, result), None)
+        answer, choices = await self._success_turn(pending, result)
+        return CoachChatTurn(answer, None, choices)
+
+    async def _success_turn(
+        self,
+        pending: dict[str, Any],
+        result: dict[str, Any],
+    ) -> tuple[str, list[dict[str, str]]]:
+        tool = str(pending.get("tool") or "")
+        if tool == "create_workout_type":
+            workout = result.get("workout") if isinstance(result.get("workout"), dict) else {}
+            name = str(workout.get("name") or pending.get("arguments", {}).get("name") or "тренировка")
+            met = workout.get("average_met")
+            duration = workout.get("total_duration_min")
+            answer = (
+                f"Сделано: вид «{name}», MET {met}, {duration} мин. "
+                "Поставить его в расписание или сразу собрать ленту?"
+            )
+            return answer, [
+                {"id": "1", "label": "Поставить в расписание", "value": "Поставить в расписание"},
+                {"id": "2", "label": "Собрать ленту", "value": "Собрать ленту"},
+                {"id": "3", "label": "Пока всё", "value": "Пока всё"},
+            ]
+        return await self._success_answer(pending, result), []
 
     async def _success_answer(self, pending: dict[str, Any], result: dict[str, Any]) -> str:
         tool = str(pending.get("tool") or "")
@@ -282,6 +327,17 @@ class CoachChatAgent:
         if checked is None:
             return "Сделано: запись выполнена. Баланс после записи проверить не удалось."
         name, balance = checked
+        if tool == "complete_schedule_slot":
+            completion = result.get("completion") if isinstance(result.get("completion"), dict) else {}
+            effort = completion.get("effort", arguments.get("effort"))
+            try:
+                label = effort_label(int(effort))
+            except (TypeError, ValueError):
+                label = "средне"
+            return (
+                f"Сделано: отметил тренировку {name} прошедшей, интенсивность {label}. "
+                f"На балансе {balance}."
+            )
         if tool == "remove_sessions":
             count = _sessions_phrase(arguments.get("count"))
             return (
@@ -306,6 +362,18 @@ class CoachChatAgent:
         if isinstance(balance, int):
             return (query.rstrip(".") or "клиент"), balance
         return None
+
+    def _remember_tool(self, name: str, payload: dict[str, Any]) -> None:
+        item: dict[str, Any] = {
+            "name": name,
+            "ok": bool(payload.get("ok")) or bool(payload.get("needs_confirm")),
+        }
+        if payload.get("needs_confirm"):
+            item["needs_confirm"] = True
+        if payload.get("error"):
+            item["error"] = str(payload.get("error"))
+            item["ok"] = False
+        self.last_tool_trace.append(item)
 
     async def _load_baseline(self) -> tuple[str, list[str]]:
         athletes = await self.tools.call("list_athletes", {})
@@ -378,8 +446,39 @@ def choices_from_athlete_question(text: str, athlete_names: list[str]) -> list[d
     ]
 
 
+def choices_from_effort_question(text: str) -> list[dict[str, str]]:
+    if "?" not in text:
+        return []
+    folded = text.casefold()
+    if "интенсив" not in folded and "усили" not in folded:
+        return []
+    labels = ["Средне", "Интенсивно", "Почти на максимум", "Максимум"]
+    return [
+        {"id": str(index), "label": label, "value": label}
+        for index, label in enumerate(labels, start=1)
+    ]
+
+
+def choices_from_workout_goal(text: str) -> list[dict[str, str]]:
+    folded = text.casefold()
+    if "?" not in text and " или " not in folded:
+        return []
+    if "вид" not in folded or "лент" not in folded:
+        return []
+    labels = ["Вид для календаря", "Лента для плеера", "Вид и лента"]
+    return [
+        {"id": str(index), "label": label, "value": label}
+        for index, label in enumerate(labels, start=1)
+    ]
+
+
 def choices_for_answer(text: str, athlete_names: list[str]) -> list[dict[str, str]]:
-    return choices_from_answer(text) or choices_from_athlete_question(text, athlete_names)
+    return (
+        choices_from_answer(text)
+        or choices_from_athlete_question(text, athlete_names)
+        or choices_from_workout_goal(text)
+        or choices_from_effort_question(text)
+    )
 
 
 def _balance_from_result(result: dict[str, Any]) -> int | None:

@@ -14,6 +14,7 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.deps import bearer_scheme
 from app.models.user import CoachProfile
+from app.services.coach_assistant_log import LOG_TOOLS, call_log_tool
 from app.services.coach_assistant_tools import CoachAssistantTools
 
 router = APIRouter(prefix="/mcp")
@@ -85,6 +86,29 @@ async def list_mcp_tools(
         "tools": [
             {"name": spec.name, "description": spec.description, "parameters": spec.parameters}
             for spec in tools.specs()
+        ]
+        + [
+            {
+                "name": "list_assistant_logs",
+                "description": "Короткий журнал помощника за последние дни. Только чтение.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "days": {"type": "integer"},
+                        "limit": {"type": "integer"},
+                        "query": {"type": "string"},
+                        "outcome": {"type": "string"},
+                    },
+                },
+            },
+            {
+                "name": "assistant_log_stats",
+                "description": "Сводка журнала помощника: исходы, ошибки инструментов, вопросы без кнопок.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"days": {"type": "integer"}},
+                },
+            },
         ],
     }
 
@@ -96,4 +120,8 @@ async def call_mcp_tool(
     coach: Annotated[CoachProfile, Depends(require_mcp_coach)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict[str, Any]:
+    if name in LOG_TOOLS:
+        result = await call_log_tool(db, coach, name, body)
+        await db.commit()
+        return result
     return await CoachAssistantTools(db, coach).call(name, body)
